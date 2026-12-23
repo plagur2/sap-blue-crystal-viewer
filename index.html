@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SAP Blue Crystal ABAP Viewer — SE24 / SE11 / SEGW / SE80</title>
+  <link rel="stylesheet" href="css/blue-crystal.css" />
+</head>
+<body>
+<div class="app-root">
+
+  <!-- SAP GUI Blue Crystal Standard Toolbar & OK-Code Field -->
+  <header class="sap-shell">
+    <div class="row">
+      <form id="tcode-form" class="row" autocomplete="off">
+        <button type="submit" class="tcode-exec" title="Enter (Execute T-Code)">&#10003;</button>
+        <input id="tcode-input" type="text" class="sap-input mono" style="width:148px;font-weight:700"
+          placeholder="/nSE11 or /oSE11" aria-label="SAP Transaction Code (OK-Code)" />
+      </form>
+      <button id="btn-back" class="sap-btn-back" disabled title="Back (F3)">&#8592; Back (F3)</button>
+      <button id="btn-exit-home" class="sap-btn-exit" title="Exit to SAP Easy Access (/n)">&#8593; Exit (/n)</button>
+      <button id="btn-cancel-sess" class="sap-btn-cancel" title="Close Session (/i)">&#10005; /i</button>
+      <button id="btn-where-used" class="sap-btn" title="Where-Used List for current object or selected symbol (Ctrl+Shift+F3)">&#128269; Where-Used</button>
+      <button id="btn-global-find" class="sap-btn" title="Repository Code Scanner (Ctrl+Shift+F)">&#128196; Repo Search</button>
+      <button id="btn-hierarchy" class="sap-btn" title="Class / Interface Type Hierarchy">Type Hierarchy</button>
+    </div>
+    <div class="row">
+      <span id="repo-badge" class="badge mono">Not connected</span>
+      <button id="btn-connect-modal" class="sap-btn-primary">Connect GitHub Repo</button>
+      <button id="btn-sync-gh" class="sap-btn" title="Reload live files from GitHub">&#8635; Sync</button>
+      <button id="btn-theme" class="sap-btn" title="Toggle Blue Crystal / Dark">Blue Crystal / Dark</button>
+    </div>
+  </header>
+
+  <!-- SAP GUI Multi-Session Bar (/o sessions) -->
+  <div id="session-bar" class="sap-toolbar"></div>
+
+  <!-- Breadcrumb & Quick Jump -->
+  <div class="sap-breadcrumb-bar">
+    <div id="breadcrumbs" class="row"></div>
+    <div class="row">
+      <span class="muted" style="font-size:11px">Double-click usage &#8594; Go to Definition · Double-click definition &#8594; Where-Used</span>
+      <select id="quick-jump" class="sap-input mono"></select>
+    </div>
+  </div>
+
+  <!-- Main Workspace -->
+  <div class="workspace">
+    <!-- SE80-Style Object Navigator Sidebar -->
+    <aside class="sidebar">
+      <input id="sidebar-filter" type="text" class="sap-input" placeholder="Filter classes, methods, DDIC..." />
+      <div id="sidebar-tree" class="stack" style="gap:8px"></div>
+    </aside>
+
+    <!-- Right Main Screen + Bottom Where-Used / Search Dock -->
+    <div class="main-col">
+      <main id="main-pane" class="main-pane"></main>
+      <section id="bottom-dock" class="bottom-dock hidden">
+        <div class="bottom-dock-head">
+          <span id="dock-title">Where-Used List</span>
+          <div class="row">
+            <span id="dock-count" class="muted mono" style="font-weight:400"></span>
+            <button id="btn-close-dock" class="sap-btn" style="padding:1px 7px">&times; Close</button>
+          </div>
+        </div>
+        <div id="dock-body" class="bottom-dock-body"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Authentic SAP GUI Bottom Status Bar -->
+  <footer id="status-bar" class="sap-status status-info">
+    <div id="status-msg">Initializing SAP Blue Crystal Viewer...</div>
+    <div id="status-meta" class="row mono" style="gap:14px"></div>
+  </footer>
+</div>
+
+<!-- Connect GitHub Repository Modal -->
+<div id="connect-modal" class="modal-backdrop hidden">
+  <div class="modal-box">
+    <div class="modal-head">
+      <span>Connect Compatible ABAP GitHub Repository</span>
+      <button id="btn-close-modal" class="sap-btn" style="padding:1px 7px">&times;</button>
+    </div>
+    <form id="connect-form" class="modal-body">
+      <div class="muted">
+        Connect to any GitHub repository using abapGit / VS Code ADT structure
+        (<code>src/</code> with <code>*.clas.abap</code>, <code>*.intf.abap</code>, <code>*.prog.abap</code>,
+        <code>*.doma.xml</code>, <code>*.dtel.xml</code>, <code>*.tabl.xml</code>, <code>*.ttyp.xml</code>, <code>*.asdbtab</code>, <code>*.asstruc</code>).
+      </div>
+      <label class="stack" style="gap:3px">
+        <strong>Repository (owner/repo)</strong>
+        <input id="inp-repo" type="text" class="sap-input mono" required placeholder="plagur/abap-ado-transport-sync" />
+      </label>
+      <label class="stack" style="gap:3px">
+        <strong>Branch / Tag</strong>
+        <input id="inp-branch" type="text" class="sap-input mono" required placeholder="main" />
+      </label>
+      <label class="stack" style="gap:3px">
+        <strong>GitHub Token (optional — only needed for private repos or higher rate limits; kept in sessionStorage only)</strong>
+        <input id="inp-token" type="password" class="sap-input mono" placeholder="ghp_... (leave blank for public repos)" />
+      </label>
+      <div id="recent-repos-wrap" class="stack" style="gap:4px"></div>
+      <div class="row-between" style="padding-top:6px;border-top:1px solid var(--border)">
+        <span class="muted">Tip: Share links via <code>?repo=owner/repo&amp;branch=main</code></span>
+        <div class="row">
+          <button type="button" id="btn-cancel-modal" class="sap-btn">Cancel</button>
+          <button type="submit" class="sap-btn-primary">Connect &amp; Load Live</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Global Repo Search Modal (CODE_SCANNER) -->
+<div id="search-modal" class="modal-backdrop hidden">
+  <div class="modal-box" style="max-width:660px">
+    <div class="modal-head">
+      <span>Repository Code Scanner (Ctrl+Shift+F)</span>
+      <button id="btn-close-search" class="sap-btn" style="padding:1px 7px">&times;</button>
+    </div>
+    <div class="modal-body">
+      <form id="global-search-form" class="row">
+        <input id="inp-global-search" type="text" class="sap-input mono" style="flex:1" placeholder="Search ABAP code, methods, DDIC fields, regex..." />
+        <label class="row" style="font-size:11px"><input id="chk-search-case" type="checkbox" /> Match case</label>
+        <button type="submit" class="sap-btn-primary">Scan</button>
+      </form>
+      <div id="global-search-results" style="max-height:55vh;overflow:auto"></div>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

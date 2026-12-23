@@ -1,0 +1,1226 @@
+/**
+ * SAP Blue Crystal ABAP Viewer — Main Application Controller
+ * Connects live to any compatible ABAP/ADT/abapGit GitHub repository.
+ */
+import { loadGitHubRepo } from './github-loader.js';
+import {
+  findLocalWhereUsed,
+  findGlobalWhereUsed,
+  resolveDoubleClick,
+  buildTypeHierarchy,
+  scanRepository,
+} from './where-used.js';
+import { esc, renderAbapEditor, computeFoldRanges } from './editor.js';
+
+const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW']);
+const MAX_SESSIONS = 6;
+const RECENT_KEY = 'sap_bc_recent_repos_v1';
+const TOKEN_KEY = 'sap_bc_gh_token_v1';
+
+let MODEL = { oo: {}, ddic: {}, segw: [], fileMap: {} };
+let REPO_META = { owner: 'plagur', repo: 'abap-ado-transport-sync', branch: 'main', commitSha: '', fileCount: 0 };
+
+function createSession(tcode = 'SE24') {
+  return {
+    id: Math.random().toString(36).slice(2, 8),
+    tcode,
+    objectName: '',
+    tab: 'Methods',
+    viewMode: 'form', // form | source | section | localsDef | localsImp | testClasses | hierarchy
+    sectionName: 'PUBLIC',
+    activeMethod: null,
+    showSignature: true,
+    highlightParam: '',
+    highlightAttr: '',
+    selectedToken: '',
+    jumpLine: 0,
+    foldedStarts: new Set(),
+    wordWrap: false,
+    findOpen: false,
+    findQuery: '',
+    methodFilter: '',
+    attrFilter: '',
+    ddicName: '',
+    ddicTab: 'Fields',
+    ddicHighlightField: '',
+    segwIdx: 0,
+    sidebarFilter: '',
+    expandedTree: new Set(),
+    history: [],
+  };
+}
+
+const app = {
+  sessions: [createSession('SE24')],
+  activeIdx: 0,
+  status: { type: 'info', text: 'Connecting to GitHub...' },
+  dock: { open: false, title: '', subtitle: '', hits: [] },
+};
+
+const cur = () => app.sessions[app.activeIdx];
+const setStatus = (type, text) => { app.status = { type, text }; };
+
+function getInitialRepoConfig() {
+  const p = new URLSearchParams(location.search);
+  const rawRepo = p.get('repo') || 'plagur/abap-ado-transport-sync';
+  const [owner, repo] = rawRepo.split('/');
+  return {
+    owner: owner || 'plagur',
+    repo: repo || 'abap-ado-transport-sync',
+    branch: p.get('branch') || 'main',
+    token: sessionStorage.getItem(TOKEN_KEY) || '',
+    tcode: (p.get('tcode') || '').toUpperCase(),
+    obj: (p.get('obj') || '').toUpperCase(),
+    method: (p.get('method') || '').toUpperCase(),
+  };
+}
+
+function getRecentRepos() {
+  try { return JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); } catch { return []; }
+}
+
+function saveRecentRepo(owner, repo, branch) {
+  const entry = `${owner}/${repo}@${branch}`;
+  const list = [entry, ...getRecentRepos().filter(x => x !== entry)].slice(0, 6);
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(list)); } catch {}
+}
+
+function pushHistory() {
+  const s = cur();
+  s.history.push({
+    tcode: s.tcode,
+    objectName: s.objectName,
+    tab: s.tab,
+    viewMode: s.viewMode,
+    sectionName: s.sectionName,
+    activeMethod: s.activeMethod,
+    jumpLine: s.jumpLine,
+    ddicName: s.ddicName,
+    ddicTab: s.ddicTab,
+  });
+  if (s.history.length > 50) s.history.shift();
+}
+
+function goBack() {
+  const s = cur();
+  if (!s.history.length) return;
+  const prev = s.history.pop();
+  Object.assign(s, prev);
+  s.highlightParam = '';
+  s.highlightAttr = '';
+  s.foldedStarts = new Set();
+  setStatus('info', `Returned to ${s.tcode}${s.activeMethod ? ' (' + s.objectName + '=>' + s.activeMethod + ')' : ''}.`);
+  render();
+  scrollToJumpLine();
+}
+
+function scrollToJumpLine() {
+  const s = cur();
+  if (s.jumpLine > 0) {
+    requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-code-line="${s.jumpLine}"]`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }
+}
+
+/* =====================================================================
+   AUTHENTIC SAP GUI OK-CODE HANDLER (/n, /o, /i)
+   ===================================================================== */
+function executeCommand(rawInput) {
+  const cmd = String(rawInput || '').trim().toUpperCase();
+  if (!cmd) return;
+
+  const s = cur();
+  const isInsideTx = s.tcode !== 'SESSION_MANAGER';
+
+  if (cmd === '/I') {
+    if (app.sessions.length > 1) {
+      app.sessions.splice(app.activeIdx, 1);
+      app.activeIdx = Math.max(0, app.activeIdx - 1);
+      setStatus('success', `Closed session. Active session: ${app.activeIdx + 1} (${cur().tcode}).`);
+    } else {
+      s.tcode = 'SESSION_MANAGER'; s.activeMethod = null; s.history = [];
+      setStatus('info', 'Last session returned to SAP Easy Access (SESSION_MANAGER).');
+    }
+    render();
+    return;
+  }
+
+  if (cmd === '/N') {
+    s.tcode = 'SESSION_MANAGER'; s.activeMethod = null; s.history = [];
+    setStatus('success', 'Exited to SAP Easy Access. You may now enter SE11, SE24, or SEGW directly without /n.');
+    render();
+    return;
+  }
+
+  if (cmd === '/O') {
+    if (app.sessions.length >= MAX_SESSIONS) {
+      setStatus('error', `Maximum number of SAP GUI sessions (${MAX_SESSIONS}) reached.`);
+      render();
+      return;
+    }
+    const ns = createSession('SESSION_MANAGER');
+    initSessionDefaults(ns);
+    app.sessions.push(ns);
+    app.activeIdx = app.sessions.length - 1;
+    setStatus('success', `Opened Session ${app.activeIdx + 1} (SAP Easy Access).`);
+    render();
+    return;
+  }
+
+  let prefix = '', target = cmd;
+  if (cmd.startsWith('/N')) { prefix = '/N'; target = cmd.slice(2).trim(); }
+  else if (cmd.startsWith('/O')) { prefix = '/O'; target = cmd.slice(2).trim(); }
+  else if (cmd.startsWith('/')) {
+    setStatus('error', `Invalid command "${cmd}". Supported prefixes: /n, /o, /i.`);
+    render();
+    return;
+  }
+
+  if (!VALID_TCODES.has(target)) {
+    setStatus('error', `Transaction ${target || cmd} does not exist. Available transactions: SE24, SE11, SEGW.`);
+    render();
+    return;
+  }
+
+  if (isInsideTx && !prefix) {
+    setStatus('error', `Already inside transaction ${s.tcode}. Prefix with /n${target} (replace current session) or /o${target} (open in new session).`);
+    render();
+    return;
+  }
+
+  if (prefix === '/O') {
+    if (app.sessions.length >= MAX_SESSIONS) {
+      setStatus('error', `Maximum number of SAP GUI sessions (${MAX_SESSIONS}) reached. Close a session with /i first.`);
+      render();
+      return;
+    }
+    const ns = createSession(target);
+    initSessionDefaults(ns);
+    app.sessions.push(ns);
+    app.activeIdx = app.sessions.length - 1;
+    setStatus('success', `Opened transaction ${target} in new Session ${app.activeIdx + 1}.`);
+    render();
+    return;
+  }
+
+  s.tcode = target;
+  s.activeMethod = null;
+  s.viewMode = 'form';
+  s.jumpLine = 0;
+  s.history = [];
+  initSessionDefaults(s);
+  setStatus('success', `Switched to transaction ${target}${prefix ? ' via ' + prefix + target : ''}.`);
+  render();
+}
+
+function initSessionDefaults(s) {
+  const ooNames = Object.keys(MODEL.oo).sort();
+  const ddicNames = Object.keys(MODEL.ddic).sort();
+  if (!s.objectName || !MODEL.oo[s.objectName]) {
+    s.objectName = ooNames.find(n => MODEL.oo[n].kind === 'CLAS') || ooNames[0] || '';
+  }
+  if (!s.ddicName || !MODEL.ddic[s.ddicName]) {
+    s.ddicName = ddicNames.find(n => MODEL.ddic[n].kind === 'TABL') || ddicNames[0] || '';
+  }
+}
+
+/* =====================================================================
+   NAVIGATION, WHERE-USED & DOUBLE-CLICK EXECUTION
+   ===================================================================== */
+function openDock(title, hits) {
+  app.dock = { open: true, title, hits };
+  renderDock();
+}
+
+function applyNavigationResult(res) {
+  if (!res) {
+    setStatus('info', 'No definition or where-used references found for selected token.');
+    renderStatusBar();
+    return;
+  }
+
+  if (res.action === 'where_used') {
+    openDock(`Where-Used List: ${res.symbol} (${res.scope})`, res.hits);
+    setStatus('success', `Where-Used for ${res.symbol}: ${res.hits.length} hit(s) found.`);
+    renderStatusBar();
+    return;
+  }
+
+  // Go to target
+  const s = cur();
+  pushHistory();
+  s.highlightParam = '';
+  s.highlightAttr = '';
+  s.ddicHighlightField = '';
+  s.jumpLine = 0;
+  s.foldedStarts = new Set();
+
+  if (res.targetKind === 'METHOD_LINE') {
+    s.tcode = 'SE24';
+    s.objectName = res.objectName;
+    s.tab = 'Methods';
+    s.viewMode = 'form';
+    s.activeMethod = res.methodName;
+    s.jumpLine = res.line || 1;
+    setStatus('success', res.info || `Navigated to ${res.objectName}=>${res.methodName} (line ${s.jumpLine}).`);
+  } else if (res.targetKind === 'PARAM') {
+    s.tcode = 'SE24';
+    s.objectName = res.objectName;
+    s.tab = 'Methods';
+    s.viewMode = 'form';
+    s.activeMethod = res.methodName;
+    s.showSignature = true;
+    s.highlightParam = res.paramName || '';
+    setStatus('success', res.info || `Highlighted parameter ${res.paramName} in Signature.`);
+  } else if (res.targetKind === 'OO_ATTR') {
+    s.tcode = 'SE24';
+    s.objectName = res.objectName;
+    s.tab = 'Attributes';
+    s.viewMode = 'form';
+    s.activeMethod = null;
+    s.highlightAttr = res.attrName || '';
+    setStatus('success', res.info || `Navigated to attribute ${res.attrName} in ${res.objectName}.`);
+  } else if (res.targetKind === 'OO_PROP') {
+    s.tcode = 'SE24'; s.objectName = res.objectName; s.tab = 'Properties'; s.viewMode = 'form'; s.activeMethod = null;
+  } else if (res.targetKind === 'OO_INTF') {
+    s.tcode = 'SE24'; s.objectName = res.objectName; s.tab = 'Interfaces'; s.viewMode = 'form'; s.activeMethod = null;
+  } else if (res.targetKind === 'OO_INCLUDE') {
+    s.tcode = 'SE24'; s.objectName = res.objectName; s.viewMode = res.includeKey; s.activeMethod = null; s.jumpLine = res.line || 1;
+  } else if (res.targetKind === 'OO_OBJ') {
+    s.tcode = 'SE24';
+    s.objectName = res.objectName;
+    s.tab = MODEL.oo[res.objectName]?.methods?.length ? 'Methods' : 'Attributes';
+    s.viewMode = 'form';
+    s.activeMethod = null;
+    setStatus('info', `Opened ${res.objectName} in SE24.`);
+  } else if (res.targetKind === 'DDIC' || res.targetKind === 'DDIC_DDL') {
+    s.tcode = 'SE11';
+    s.ddicName = res.ddicName;
+    s.ddicTab = res.targetKind === 'DDIC_DDL' ? 'DDL' : 'Fields';
+    s.ddicHighlightField = res.fieldName || '';
+    s.jumpLine = res.line || 0;
+    setStatus('info', `Opened ${res.ddicName} in SE11.`);
+  }
+
+  render();
+  scrollToJumpLine();
+}
+
+function getActiveEditorCode() {
+  const s = cur();
+  if (s.tcode === 'SE11') return MODEL.ddic[s.ddicName]?.ddl || '';
+  const obj = MODEL.oo[s.objectName];
+  if (!obj) return '';
+  if (s.activeMethod) return obj.methods.find(m => m.name === s.activeMethod)?.code || '';
+  if (s.viewMode === 'source') return obj.fullSource || '';
+  if (s.viewMode === 'section') return obj.sections?.[s.sectionName] || '';
+  if (s.viewMode === 'localsDef') return obj.localsDef || '';
+  if (s.viewMode === 'localsImp') return obj.localsImp || '';
+  if (s.viewMode === 'testClasses') return obj.testClasses || '';
+  return '';
+}
+
+function triggerToolbarWhereUsed() {
+  const s = cur();
+  const obj = MODEL.oo[s.objectName];
+  const meth = obj && s.activeMethod ? obj.methods.find(m => m.name === s.activeMethod) : null;
+
+  // 1. If a token is selected inside the editor, run Where-Used on it
+  if (s.selectedToken) {
+    const sym = s.selectedToken.toUpperCase();
+    if (obj && meth && (meth.localDecls?.[sym] || (meth.parameters || []).some(p => p.name === sym))) {
+      const hits = findLocalWhereUsed(obj, meth, sym);
+      openDock(`Where-Used List: ${sym} (${obj.name}=>${meth.name})`, hits);
+      setStatus('success', `Where-Used for local symbol ${sym}: ${hits.length} hit(s).`);
+      renderStatusBar();
+      return;
+    }
+    const hits = findGlobalWhereUsed(MODEL, sym);
+    openDock(`Where-Used List: ${sym} (Repository)`, hits);
+    setStatus('success', `Where-Used for ${sym}: ${hits.length} hit(s) across repository.`);
+    renderStatusBar();
+    return;
+  }
+
+  // 2. Otherwise run Where-Used for the currently open Method / Class / DDIC object
+  if (s.tcode === 'SE11' && s.ddicName) {
+    const hits = findGlobalWhereUsed(MODEL, s.ddicName);
+    openDock(`Where-Used List: ${s.ddicName} (SE11 ${MODEL.ddic[s.ddicName]?.kind || ''})`, hits);
+    setStatus('success', `Where-Used for ${s.ddicName}: ${hits.length} hit(s).`);
+  } else if (s.tcode === 'SE24' && obj) {
+    const sym = meth ? meth.name : obj.name;
+    const hits = findGlobalWhereUsed(MODEL, sym, meth ? obj.name : '');
+    openDock(`Where-Used List: ${sym} (Repository)`, hits);
+    setStatus('success', `Where-Used for ${sym}: ${hits.length} hit(s).`);
+  }
+  renderStatusBar();
+}
+
+function describeSelectedToken(tok) {
+  const u = tok.toUpperCase();
+  const s = cur();
+  const obj = MODEL.oo[s.objectName];
+  const meth = obj && s.activeMethod ? obj.methods.find(m => m.name === s.activeMethod) : null;
+
+  if (meth?.localDecls?.[u]) {
+    const d = meth.localDecls[u];
+    return `Local variable ${u} (${d.kind}${d.type ? ' ' + d.type : ''}, defined at line ${d.line}) — Double-click usage to jump to line ${d.line}, or double-click line ${d.line} for Where-Used.`;
+  }
+  const param = meth?.parameters?.find(p => p.name === u);
+  if (param) {
+    return `Method parameter ${param.name} (${param.kind} ${param.typing} ${param.type}) — Double-click to jump to Signature.`;
+  }
+  const attr = obj?.attributes?.find(a => a.name === u);
+  if (attr) {
+    return `${attr.visibility} ${attr.level} ${attr.name} (${attr.typing} ${attr.type}) — Double-click to navigate.`;
+  }
+  if (MODEL.oo[u]) return `${MODEL.oo[u].kind} ${u}: ${MODEL.oo[u].description || 'Repository object'} — Double-click to open in SE24.`;
+  if (MODEL.ddic[u]) return `SE11 ${MODEL.ddic[u].kind} ${u}: ${MODEL.ddic[u].description || 'DDIC object'} — Double-click to open in SE11.`;
+  return `Selected symbol: ${u} — Double-click to navigate or press Ctrl+Shift+F3 for Where-Used.`;
+}
+
+/* =====================================================================
+   RENDERERS (SAP BLUE CRYSTAL SE24 / SE11 / SEGW / SE80 / WHERE-USED)
+   ===================================================================== */
+function typeLink(t) {
+  if (!t) return '';
+  const u = t.toUpperCase();
+  if (MODEL.oo[u] || MODEL.ddic[u]) {
+    return `<button class="link-btn mono" data-nav-sym="${u}">${esc(u)}</button>`;
+  }
+  return `<span class="mono">${esc(u)}</span>`;
+}
+
+function renderSessionBar() {
+  document.getElementById('session-bar').innerHTML =
+    `<div class="row">` +
+    app.sessions.map((sess, idx) => {
+      const act = idx === app.activeIdx;
+      const lbl = sess.tcode === 'SESSION_MANAGER' ? 'Easy Access'
+                : sess.tcode === 'SE24' ? `SE24: ${sess.objectName || '—'}${sess.activeMethod ? '=>' + sess.activeMethod : ''}`
+                : sess.tcode === 'SE11' ? `SE11: ${sess.ddicName || '—'}`
+                : `SEGW: ${MODEL.segw[sess.segwIdx]?.project || 'Services'}`;
+      return `<div class="row" style="gap:0">
+        <button data-switch-sess="${idx}" class="${act ? 'sap-btn-primary' : 'sap-btn'} mono" style="padding:2px 8px;font-size:11px">[${idx + 1}] ${esc(lbl)}</button>
+        ${app.sessions.length > 1 ? `<button data-close-sess="${idx}" class="sap-btn" style="padding:2px 5px;font-size:11px;margin-left:-1px" title="Close Session (/i)">&times;</button>` : ''}
+      </div>`;
+    }).join('') +
+    `</div><span class="muted mono" style="font-size:11px">Cmd: <strong>/nSE11</strong> · <strong>/oSE11</strong> · <strong>/nSE24</strong> · <strong>/nSEGW</strong> · <strong>/n</strong> · <strong>/i</strong></span>`;
+}
+
+function renderSidebar() {
+  const s = cur();
+  const q = s.sidebarFilter.trim().toUpperCase();
+  const ooAll = Object.values(MODEL.oo).sort((a, b) => a.name.localeCompare(b.name));
+  const folders = [...new Set(ooAll.map(o => o.folder))].sort();
+
+  let html = '';
+  for (const folder of folders) {
+    const items = ooAll.filter(o => o.folder === folder && (
+      !q || o.name.includes(q) || (o.description || '').toUpperCase().includes(q) || o.methods.some(m => m.name.includes(q))
+    ));
+    if (!items.length) continue;
+    html += `<div><div class="tree-group-title">Package / ${esc(folder)} (${items.length})</div>`;
+    for (const o of items) {
+      const isAct = s.tcode === 'SE24' && s.objectName === o.name && !s.activeMethod;
+      const isExp = s.expandedTree.has(o.name) || (q && o.methods.some(m => m.name.includes(q)));
+      html += `<div class="row" style="gap:2px;flex-wrap:nowrap">
+        ${o.methods.length ? `<button data-toggle-tree="${o.name}" class="fold-btn" title="Expand methods">${isExp ? '−' : '+'}</button>` : '<span style="width:13px"></span>'}
+        <button data-open-oo="${o.name}" class="tree-item mono ${isAct ? 'active' : ''}">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(o.name)}</span>
+          <span style="opacity:0.75;font-size:10px">${o.kind}</span>
+        </button>
+      </div>`;
+      if (isExp && o.methods.length) {
+        const meths = o.methods.filter(m => !q || m.name.includes(q) || o.name.includes(q));
+        html += `<div class="tree-children">` + meths.map(m =>
+          `<button data-tree-method="${o.name}|${esc(m.name)}" class="tree-subitem mono ${s.tcode === 'SE24' && s.objectName === o.name && s.activeMethod === m.name ? 'active' : ''}">${esc(m.name)}</button>`
+        ).join('') + `</div>`;
+      }
+    }
+    html += `</div>`;
+  }
+
+  const ddicAll = Object.values(MODEL.ddic).filter(d => !q || d.name.includes(q) || (d.description || '').toUpperCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+  if (ddicAll.length) {
+    const shown = q ? ddicAll.slice(0, 20) : [...ddicAll.filter(d => d.kind === 'TABL'), ...ddicAll.filter(d => d.kind === 'STRU').slice(0, 6)];
+    html += `<div><div class="tree-group-title">SE11 Dictionary (${Object.keys(MODEL.ddic).length})</div>`;
+    for (const d of shown) {
+      const isAct = s.tcode === 'SE11' && s.ddicName === d.name;
+      html += `<button data-nav-sym="${d.name}" class="tree-item mono ${isAct ? 'active' : ''}">
+        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.name)}</span>
+        <span style="opacity:0.75;font-size:10px">${d.kind}</span>
+      </button>`;
+    }
+    html += `</div>`;
+  }
+
+  document.getElementById('sidebar-tree').innerHTML = html || `<div class="muted">No matching repository objects.</div>`;
+}
+
+function renderQuickJump() {
+  const s = cur();
+  const sel = document.getElementById('quick-jump');
+  sel.innerHTML =
+    `<optgroup label="SE24 Classes & Interfaces">${Object.keys(MODEL.oo).sort().map(n => `<option value="${n}" ${s.tcode === 'SE24' && s.objectName === n ? 'selected' : ''}>${n}</option>`).join('')}</optgroup>` +
+    `<optgroup label="SE11 Dictionary">${Object.keys(MODEL.ddic).sort().map(n => `<option value="${n}" ${s.tcode === 'SE11' && s.ddicName === n ? 'selected' : ''}>${n} (${MODEL.ddic[n].kind})</option>`).join('')}</optgroup>`;
+}
+
+function renderBreadcrumbs() {
+  const s = cur();
+  const parts = [`<strong class="mono">${s.tcode}</strong>`];
+  if (s.tcode === 'SE24' && s.objectName) {
+    parts.push(`<button class="link-btn mono" data-open-oo="${s.objectName}">${s.objectName}</button>`);
+    if (s.activeMethod) {
+      parts.push(`<button class="link-btn" data-se24-tab="Methods">Methods</button>`);
+      parts.push(`<strong class="mono">${esc(s.activeMethod)}</strong>`);
+    } else {
+      parts.push(`<span>${s.viewMode === 'form' ? s.tab : s.viewMode}</span>`);
+    }
+  } else if (s.tcode === 'SE11' && s.ddicName) {
+    parts.push(`<strong class="mono">${s.ddicName}</strong>`);
+    parts.push(`<span class="muted">(${MODEL.ddic[s.ddicName]?.kind || ''})</span>`);
+  } else if (s.tcode === 'SEGW') {
+    parts.push(`<strong class="mono">${MODEL.segw[s.segwIdx]?.project || 'Gateway Services'}</strong>`);
+  } else {
+    parts.push(`<span>SAP Easy Access</span>`);
+  }
+  document.getElementById('breadcrumbs').innerHTML = parts.join('<span class="muted"> &#8250; </span>');
+}
+
+function renderStatusBar() {
+  const s = cur();
+  const bar = document.getElementById('status-bar');
+  const icon = app.status.type === 'error' ? '&#10006; ' : (app.status.type === 'success' ? '&#10004; ' : '&#9432; ');
+  bar.className = `sap-status status-${app.status.type}`;
+  document.getElementById('status-msg').innerHTML = icon + esc(app.status.text);
+  document.getElementById('status-meta').innerHTML =
+    `<span>T-Code: <strong>${s.tcode}</strong></span>` +
+    `<span>Session: <strong>${app.activeIdx + 1}/${app.sessions.length}</strong></span>` +
+    `<span>${esc(REPO_META.owner)}/${esc(REPO_META.repo)}@${esc(REPO_META.branch)}</span>`;
+}
+
+function renderDock() {
+  const dock = document.getElementById('bottom-dock');
+  if (!app.dock.open) {
+    dock.classList.add('hidden');
+    return;
+  }
+  dock.classList.remove('hidden');
+  document.getElementById('dock-title').textContent = app.dock.title;
+  document.getElementById('dock-count').textContent = `${app.dock.hits.length} hit(s)`;
+
+  const body = document.getElementById('dock-body');
+  if (!app.dock.hits.length) {
+    body.innerHTML = `<div class="sap-panel-pad muted text-center">No references found in this repository.</div>`;
+    return;
+  }
+  body.innerHTML = `<table class="alv"><thead><tr><th>Object</th><th>Location</th><th>Line</th><th>Usage</th><th>Code / Reference</th></tr></thead><tbody>` +
+    app.dock.hits.map((h, i) => `<tr class="clickable" data-dock-hit="${i}">
+      <td class="mono"><strong>${esc(h.objectName)}</strong></td>
+      <td class="mono">${esc(h.subObject)}</td>
+      <td class="mono text-right">${h.line || '—'}</td>
+      <td><span class="badge">${esc(h.usage || 'Match')}</span></td>
+      <td class="mono">${esc(h.snippet)}</td>
+    </tr>`).join('') + `</tbody></table>`;
+}
+
+function renderSignatureTable(obj, method) {
+  const s = cur();
+  if (!method.parameters.length && !method.exceptions.length) {
+    return `<div class="sap-panel sap-panel-pad muted">${method.redefinition ? 'Redefined method — signature inherited from superclass/interface.' : 'No explicit parameters or exceptions declared.'}</div>`;
+  }
+  let html = `<div class="sap-panel">
+    <div class="editor-bar"><strong>Method Signature — ${esc(method.name)}</strong><span class="muted">Double-click a parameter row to show its Where-Used inside this method</span></div>`;
+  if (method.parameters.length) {
+    html += `<div class="table-wrap"><table class="alv"><thead><tr><th>Parameter</th><th>Kind</th><th>Pass By</th><th>Typing</th><th>Associated Type</th><th>Opt.</th><th>Default</th></tr></thead><tbody>`;
+    for (const p of method.parameters) {
+      const hi = s.highlightParam === p.name ? 'row-highlight' : '';
+      html += `<tr class="clickable ${hi}" data-param-wu="${esc(p.name)}" title="Double-click to show Where-Used of ${esc(p.name)}">
+        <td class="mono"><strong>${esc(p.name)}</strong></td>
+        <td class="mono">${esc(p.kind)}</td>
+        <td class="mono">${esc(p.passBy)}</td>
+        <td class="mono">${esc(p.typing)}</td>
+        <td>${typeLink(p.type)}</td>
+        <td class="text-center">${p.optional ? '&#10003;' : ''}</td>
+        <td class="mono muted">${esc(p.default)}</td>
+      </tr>`;
+    }
+    html += `</tbody></table></div>`;
+  }
+  if (method.exceptions.length) {
+    html += `<div class="sap-panel-pad" style="border-top:1px solid var(--grid-line)"><strong>Raising:</strong> ${method.exceptions.map(typeLink).join(', ')}</div>`;
+  }
+  return html + `</div>`;
+}
+
+function renderHierarchyView(obj) {
+  const h = buildTypeHierarchy(MODEL, obj.name);
+  return `<div class="sap-panel sap-panel-pad stack">
+    <div class="row-between">
+      <strong>Type Hierarchy for <span class="mono">${esc(h.name)}</span> (${h.kind})</strong>
+      <button data-view-mode="form" class="sap-btn">Back to Form View</button>
+    </div>
+    <div class="grid-2">
+      <div class="sap-panel sap-panel-pad stack">
+        <div><strong>Superclass:</strong> ${h.superclass ? typeLink(h.superclass) : '<span class="muted">None (Root class)</span>'}</div>
+        <div><strong>Implemented Interfaces:</strong> ${h.interfaces.length ? h.interfaces.map(typeLink).join(', ') : '<span class="muted">None</span>'}</div>
+      </div>
+      <div class="sap-panel sap-panel-pad stack">
+        <div><strong>Direct Subclasses:</strong> ${h.subclasses.length ? h.subclasses.map(typeLink).join(', ') : '<span class="muted">None in repository</span>'}</div>
+        <div><strong>Implementing Classes:</strong> ${h.implementers.length ? h.implementers.map(typeLink).join(', ') : '<span class="muted">None in repository</span>'}</div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderSe24() {
+  const s = cur();
+  const obj = MODEL.oo[s.objectName];
+  if (!obj) return `<div class="sap-panel sap-panel-pad muted">Connect a compatible ABAP GitHub repository to browse classes in SE24.</div>`;
+
+  // Inside Method Editor
+  if (s.activeMethod) {
+    const idx = obj.methods.findIndex(m => m.name === s.activeMethod);
+    const m = obj.methods[idx];
+    if (!m) { s.activeMethod = null; return renderSe24(); }
+    const prevM = idx > 0 ? obj.methods[idx - 1].name : null;
+    const nextM = idx < obj.methods.length - 1 ? obj.methods[idx + 1].name : null;
+    const findCnt = s.findQuery ? (m.code.match(new RegExp(s.findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')) || []).length : 0;
+
+    return `<div class="stack">
+      <div class="sap-panel sap-panel-pad stack">
+        <div class="row-between">
+          <div class="row">
+            <button data-close-method="1" class="sap-btn-back">&#8592; Methods (F3)</button>
+            <strong class="mono" style="font-size:14px">${esc(obj.name)} &#8658; ${esc(m.name)}</strong>
+            <span class="badge">${esc(m.visibility)} · ${esc(m.level)}</span>
+          </div>
+          <div class="row">
+            <button id="btn-toggle-sig" class="${s.showSignature ? 'sap-btn-primary' : 'sap-btn'}">Signature</button>
+            <button data-method-wu="${esc(m.name)}" class="sap-btn">Where-Used</button>
+            <button ${prevM ? `data-open-method="${esc(prevM)}"` : 'disabled'} class="sap-btn">&lsaquo; Prev</button>
+            <button ${nextM ? `data-open-method="${esc(nextM)}"` : 'disabled'} class="sap-btn">Next &rsaquo;</button>
+          </div>
+        </div>
+        ${m.description ? `<div class="muted">${esc(m.description)}</div>` : ''}
+      </div>
+      ${s.showSignature ? renderSignatureTable(obj, m) : ''}
+      ${renderAbapEditor({
+        code: m.code || '* Interface method declaration — no implementation body.',
+        model: MODEL,
+        title: `ABAP Editor: ${obj.name}=>${m.name}`,
+        selectedToken: s.selectedToken,
+        jumpLine: s.jumpLine,
+        foldedStarts: s.foldedStarts,
+        wordWrap: s.wordWrap,
+        findOpen: s.findOpen,
+        findQuery: s.findQuery,
+        findCount: findCnt,
+      })}
+    </div>`;
+  }
+
+  // Class / Interface Header & View Switcher
+  let html = `<div class="stack">
+    <div class="sap-panel sap-panel-pad stack">
+      <div class="row-between">
+        <div class="row">
+          <span class="muted" style="text-transform:uppercase;font-weight:700">${obj.kind}</span>
+          <strong class="mono" style="font-size:15px">${esc(obj.name)}</strong>
+          <span class="badge badge-active">&#9679; Active</span>
+          <span class="badge">${esc(obj.classType)}</span>
+        </div>
+        <div class="row">
+          <button data-view-mode="form" class="${s.viewMode === 'form' ? 'sap-btn-primary' : 'sap-btn'}">Form-Based</button>
+          <button data-view-mode="source" class="${s.viewMode === 'source' ? 'sap-btn-primary' : 'sap-btn'}">Source Code-Based</button>
+          ${obj.kind === 'CLAS' ? `
+            <button data-section="PUBLIC" class="${s.viewMode === 'section' && s.sectionName === 'PUBLIC' ? 'sap-btn-primary' : 'sap-btn'}">Public</button>
+            <button data-section="PROTECTED" class="${s.viewMode === 'section' && s.sectionName === 'PROTECTED' ? 'sap-btn-primary' : 'sap-btn'}">Protected</button>
+            <button data-section="PRIVATE" class="${s.viewMode === 'section' && s.sectionName === 'PRIVATE' ? 'sap-btn-primary' : 'sap-btn'}">Private</button>
+          ` : ''}
+          ${obj.localsDef ? `<button data-view-mode="localsDef" class="${s.viewMode === 'localsDef' ? 'sap-btn-primary' : 'sap-btn'}">Local Defs</button>` : ''}
+          ${obj.localsImp ? `<button data-view-mode="localsImp" class="${s.viewMode === 'localsImp' ? 'sap-btn-primary' : 'sap-btn'}">Local Imps</button>` : ''}
+          ${obj.testClasses ? `<button data-view-mode="testClasses" class="${s.viewMode === 'testClasses' ? 'sap-btn-primary' : 'sap-btn'}">Unit Tests</button>` : ''}
+          <button data-view-mode="hierarchy" class="${s.viewMode === 'hierarchy' ? 'sap-btn-primary' : 'sap-btn'}">Hierarchy</button>
+        </div>
+      </div>
+      <div class="row muted" style="gap:14px">
+        <span><strong>Description:</strong> ${esc(obj.description || '—')}</span>
+        ${obj.superclass ? `<span><strong>Superclass:</strong> ${typeLink(obj.superclass)}</span>` : ''}
+        <span><strong>Package:</strong> <span class="mono">src/${esc(obj.folder)}/</span></span>
+      </div>
+    </div>`;
+
+  if (s.viewMode === 'hierarchy') return html + renderHierarchyView(obj) + `</div>`;
+
+  if (s.viewMode !== 'form' || obj.kind === 'PROG') {
+    const code = getActiveEditorCode();
+    const findCnt = s.findQuery ? (code.match(new RegExp(s.findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')) || []).length : 0;
+    return html + renderAbapEditor({
+      code,
+      model: MODEL,
+      title: `${obj.name} — ${s.viewMode === 'section' ? s.sectionName + ' SECTION' : s.viewMode}`,
+      selectedToken: s.selectedToken,
+      jumpLine: s.jumpLine,
+      foldedStarts: s.foldedStarts,
+      wordWrap: s.wordWrap,
+      findOpen: s.findOpen,
+      findQuery: s.findQuery,
+      findCount: findCnt,
+    }) + `</div>`;
+  }
+
+  // SE24 Tabs
+  const tabs = ['Properties','Interfaces','Friends','Attributes','Methods','Events','Types','Aliases'];
+  html += `<div class="sap-panel">
+    <div class="sap-tabbar">` + tabs.map(t => {
+      const cnt = t === 'Methods' ? obj.methods.length : t === 'Attributes' ? obj.attributes.length : t === 'Interfaces' ? obj.interfaces.length : null;
+      return `<button data-se24-tab="${t}" class="sap-tab ${s.tab === t ? 'sap-tab-active' : 'sap-tab-idle'}">${t}${cnt !== null ? ` (${cnt})` : ''}</button>`;
+    }).join('') + `</div><div class="sap-panel-pad">`;
+
+  if (s.tab === 'Properties') {
+    html += `<div class="grid-2">
+      <div class="sap-panel sap-panel-pad stack">
+        <strong>General Data</strong>
+        <div>Object: <strong class="mono">${esc(obj.name)}</strong> (${esc(obj.classType)})</div>
+        <div>Description: ${esc(obj.description || '—')}</div>
+        <div>Superclass: ${obj.superclass ? typeLink(obj.superclass) : '—'}</div>
+        <div>Instantiation: ${esc(obj.instantiation)}</div>
+        <div class="row"><label><input type="checkbox" disabled ${obj.final ? 'checked' : ''} /> Final</label><label><input type="checkbox" disabled checked /> Unicode Checks Active</label></div>
+      </div>
+      <div class="sap-panel sap-panel-pad stack">
+        <strong>Repository Source Files</strong>
+        ${obj.files.map(f => `<div class="mono" style="padding:3px 6px;background:var(--gutter-bg);border:1px solid var(--grid-line);border-radius:2px">${esc(f)}</div>`).join('')}
+      </div>
+    </div>`;
+  } else if (s.tab === 'Interfaces') {
+    html += !obj.interfaces.length
+      ? `<div class="muted text-center" style="padding:18px">No interfaces implemented by ${esc(obj.name)}.</div>`
+      : `<div class="table-wrap"><table class="alv"><thead><tr><th>Interface</th><th>Description</th></tr></thead><tbody>` +
+        obj.interfaces.map(i => `<tr class="clickable"><td>${typeLink(i.name)}</td><td class="muted">${esc(MODEL.oo[i.name]?.description || i.description || 'SAP Standard Interface')}</td></tr>`).join('') + `</tbody></table></div>`;
+  } else if (s.tab === 'Attributes') {
+    const q = s.attrFilter.trim().toUpperCase();
+    const list = obj.attributes.filter(a => !q || a.name.includes(q) || a.type.includes(q));
+    html += `<div class="row-between" style="margin-bottom:8px">
+      <input id="attr-filter" type="text" class="sap-input" style="width:240px" value="${esc(s.attrFilter)}" placeholder="Filter attributes..." />
+      <span class="muted">Double-click an attribute row to show its Where-Used List</span>
+    </div>`;
+    html += !list.length
+      ? `<div class="muted text-center" style="padding:18px">No attributes defined.</div>`
+      : `<div class="table-wrap"><table class="alv"><thead><tr><th>Attribute</th><th>Level</th><th>Visibility</th><th>RO</th><th>Typing</th><th>Associated Type</th><th>Initial Value</th></tr></thead><tbody>` +
+        list.map(a => `<tr class="clickable ${s.highlightAttr === a.name ? 'row-highlight' : ''}" data-attr-wu="${esc(a.name)}" title="Double-click for Where-Used of ${esc(a.name)}">
+          <td class="mono"><strong>${esc(a.name)}</strong></td><td>${esc(a.level)}</td><td>${esc(a.visibility)}</td>
+          <td class="text-center">${a.readOnly ? '&#10003;' : ''}</td><td class="mono">${esc(a.typing)}</td>
+          <td>${typeLink(a.type)}</td><td class="mono muted">${esc(a.initialValue)}</td>
+        </tr>`).join('') + `</tbody></table></div>`;
+  } else if (s.tab === 'Methods') {
+    const q = s.methodFilter.trim().toUpperCase();
+    const list = obj.methods.filter(m => !q || m.name.includes(q) || (m.description || '').toUpperCase().includes(q));
+    html += `<div class="row-between" style="margin-bottom:8px">
+      <input id="method-filter" type="text" class="sap-input" style="width:240px" value="${esc(s.methodFilter)}" placeholder="Filter methods..." />
+      <span class="muted">Click method name to open code · Click WU for Where-Used</span>
+    </div>`;
+    html += !list.length
+      ? `<div class="muted text-center" style="padding:18px">No methods declared.</div>`
+      : `<div class="table-wrap"><table class="alv"><thead><tr><th>Method</th><th>Level</th><th>Visibility</th><th>Signature</th><th>Lines</th><th>Where-Used</th><th>Description</th></tr></thead><tbody>` +
+        list.map(m => {
+          const lc = m.code ? m.code.split('\n').length : 0;
+          const b = [m.redefinition ? 'Redef' : '', m.forTesting ? 'Test' : '', m.parameters.length ? `${m.parameters.length}p` : '', m.exceptions.length ? `${m.exceptions.length}e` : ''].filter(Boolean).join(' · ');
+          return `<tr class="clickable" data-open-method="${esc(m.name)}">
+            <td class="mono"><strong class="link-btn">${esc(m.name)}</strong></td>
+            <td>${esc(m.level)}</td><td>${esc(m.visibility)}</td>
+            <td class="muted">${esc(b || '—')}</td><td class="mono text-right">${lc || '—'}</td>
+            <td><button class="sap-btn" style="padding:1px 6px;font-size:11px" data-method-wu="${esc(m.name)}">WU</button></td>
+            <td class="muted">${esc(m.description || '—')}</td>
+          </tr>`;
+        }).join('') + `</tbody></table></div>`;
+  } else if (s.tab === 'Types') {
+    html += `<div class="sap-panel sap-panel-pad"><strong>0 Local Types</strong> — All ${Object.keys(MODEL.ddic).length} dictionary types live in SE11. Use <code>/nSE11</code> or <code>/oSE11</code> in the top-left command field.</div>`;
+  } else {
+    html += `<div class="muted text-center" style="padding:18px">No ${esc(s.tab)} defined in ${esc(obj.name)}.</div>`;
+  }
+
+  return html + `</div></div></div>`;
+}
+
+function renderSe11() {
+  const s = cur();
+  const d = MODEL.ddic[s.ddicName] || Object.values(MODEL.ddic)[0];
+  if (!d) return `<div class="sap-panel sap-panel-pad muted">No SE11 DDIC objects found in this repository.</div>`;
+  s.ddicName = d.name;
+
+  const kinds = [['TABL','Tables'],['STRU','Structures'],['TTYP','Table Types'],['DTEL','Data Elements'],['DOMA','Domains'],['DDLS','CDS Views']];
+  let html = `<div class="stack">
+    <div class="sap-panel sap-panel-pad stack">
+      <div class="row-between">
+        <div class="row">
+          <span class="muted" style="font-weight:700">SE11 ${d.kind}</span>
+          <strong class="mono" style="font-size:15px">${esc(d.name)}</strong>
+          <span class="badge badge-active">&#9679; Active</span>
+        </div>
+        <div class="row">
+          <button data-ddic-wu="${esc(d.name)}" class="sap-btn">&#128269; Where-Used</button>
+          <span class="mono muted">${esc(d.file)}</span>
+        </div>
+      </div>
+      <div class="muted">${esc(d.description)}</div>
+      <div class="row">` +
+      kinds.map(([k, lbl]) => {
+        const items = Object.values(MODEL.ddic).filter(x => x.kind === k).sort((a, b) => a.name.localeCompare(b.name));
+        if (!items.length) return '';
+        return `<select data-ddic-pick="${k}" class="sap-input mono"><option value="">${lbl} (${items.length})</option>${items.map(x => `<option value="${x.name}" ${x.name === d.name ? 'selected' : ''}>${x.name}</option>`).join('')}</select>`;
+      }).join('') + `</div></div>`;
+
+  html += `<div class="sap-panel sap-panel-pad stack">`;
+  if (d.kind === 'TABL' || d.kind === 'STRU') {
+    html += `<div class="row">
+      <button data-ddic-tab="Fields" class="${s.ddicTab === 'Fields' ? 'sap-btn-primary' : 'sap-btn'}">Components (${d.fields.length})</button>
+      <button data-ddic-tab="DDL" class="${s.ddicTab === 'DDL' ? 'sap-btn-primary' : 'sap-btn'}">ADT DDL Source</button>
+    </div>`;
+    if (s.ddicTab === 'DDL') {
+      html += renderAbapEditor({ code: d.ddl || '// DDL unavailable', model: MODEL, title: `${d.name} ADT DDL`, selectedToken: s.selectedToken, jumpLine: s.jumpLine });
+    } else {
+      html += `<div class="table-wrap"><table class="alv"><thead><tr><th>Component</th><th>Key</th><th>Component Type</th><th>Data Type</th><th>Length</th></tr></thead><tbody>` +
+        d.fields.map(f => `<tr class="clickable ${s.ddicHighlightField === f.name ? 'row-highlight' : ''}">
+          <td class="mono"><strong>${esc(f.name)}</strong></td>
+          <td class="text-center">${f.key ? '&#128273;' : ''}</td>
+          <td>${f.rollname ? typeLink(f.rollname) : '—'}</td>
+          <td class="mono">${esc(f.datatype || (f.comptype === 'E' ? 'DTEL' : f.comptype))}</td>
+          <td class="mono">${f.length || '—'}</td>
+        </tr>`).join('') + `</tbody></table></div>`;
+    }
+  } else if (d.kind === 'DTEL') {
+    html += `<div class="grid-2">
+      <div class="stack"><div><strong>Domain:</strong> ${typeLink(d.domain)}</div><div><strong>Description:</strong> ${esc(d.description)}</div></div>
+      <div class="stack"><div><strong>Short:</strong> ${esc(d.shortLabel)}</div><div><strong>Medium:</strong> ${esc(d.mediumLabel)}</div><div><strong>Long:</strong> ${esc(d.longLabel)}</div></div>
+    </div>`;
+  } else if (d.kind === 'DOMA') {
+    html += `<div class="row" style="gap:16px"><span><strong>Type:</strong> <span class="mono">${esc(d.datatype)}</span></span><span><strong>Length:</strong> <span class="mono">${d.length}</span></span><span><strong>Lowercase:</strong> ${d.lowercase ? 'Yes' : 'No'}</span></div>`;
+    if (d.fixedValues?.length) {
+      html += `<table class="alv"><thead><tr><th>Fixed Value</th><th>Description</th></tr></thead><tbody>${d.fixedValues.map(v => `<tr><td class="mono"><strong>${esc(v.value || '(blank)')}</strong></td><td>${esc(v.description)}</td></tr>`).join('')}</tbody></table>`;
+    }
+  } else if (d.kind === 'TTYP') {
+    html += `<div><strong>Line Type:</strong> ${typeLink(d.rowType)} · <strong>Access:</strong> ${esc(d.accessMode)} · <strong>Keys:</strong> <span class="mono">${d.keys?.length ? d.keys.join(', ') : '(Empty Key)'}</span></div>`;
+  } else {
+    html += renderAbapEditor({ code: d.ddl || '', model: MODEL, title: `${d.name} CDS Source`, selectedToken: s.selectedToken, jumpLine: s.jumpLine });
+  }
+  return html + `</div></div>`;
+}
+
+function renderSegw() {
+  const s = cur();
+  if (!MODEL.segw.length) {
+    return `<div class="sap-panel sap-panel-pad muted">No SAP Gateway OData (MPC_EXT / DPC_EXT) services discovered in this repository.</div>`;
+  }
+  const g = MODEL.segw[s.segwIdx] || MODEL.segw[0];
+  return `<div class="stack">
+    <div class="sap-panel sap-panel-pad row-between">
+      <div><span class="muted" style="font-weight:700">SEGW PROJECT </span><strong class="mono" style="font-size:15px">${esc(g.project)}</strong><div class="muted">${esc(g.description)}</div></div>
+      <div class="row"><span>MPC_EXT: ${typeLink(g.mpcExt)}</span><span>DPC_EXT: ${typeLink(g.dpcExt)}</span></div>
+    </div>
+    <div class="grid-2">
+      <div class="sap-panel sap-panel-pad stack">
+        <div class="row-between"><strong>Entity: <span class="mono">${esc(g.entityType.name)}</span></strong><span>ABAP: ${typeLink(g.entityType.abapStructure)}</span></div>
+        <div class="table-wrap"><table class="alv"><thead><tr><th>Property</th><th>Key</th><th>EDM</th><th>Filter</th><th>ABAP</th></tr></thead><tbody>
+          ${g.entityType.properties.map(p => `<tr><td class="mono"><strong>${esc(p.name)}</strong></td><td class="text-center">${p.key ? '&#128273;' : ''}</td><td class="mono">${esc(p.edm)}</td><td class="text-center">${p.filterable ? '&#10003;' : ''}</td><td class="mono muted">${esc(p.abap)}</td></tr>`).join('')}
+        </tbody></table></div>
+      </div>
+      <div class="stack">
+        ${g.functionImport ? `<div class="sap-panel sap-panel-pad stack">
+          <div class="row-between"><strong>Function Import: <span class="mono">${esc(g.functionImport.name)}</span></strong><span class="badge mono">${esc(g.functionImport.httpMethod)}</span></div>
+          <table class="alv"><thead><tr><th>Parameter</th><th>EDM</th><th>Required</th></tr></thead><tbody>
+            ${g.functionImport.parameters.map(p => `<tr><td class="mono"><strong>${esc(p.name)}</strong></td><td class="mono">${esc(p.edm)}</td><td>${p.required ? 'Required' : 'Optional'}</td></tr>`).join('')}
+          </tbody></table>
+        </div>` : ''}
+        <div class="sap-panel sap-panel-pad stack">
+          <strong>Service Implementation (click to open ABAP code)</strong>
+          ${g.operations.map(o => `<button data-segw-jump="${o.dpc}|${o.method}" class="sap-btn" style="text-align:left;padding:7px 10px">
+            <div><strong>${esc(o.op)}</strong></div><div class="mono" style="color:var(--link)">${esc(o.dpc)} &#8658; ${esc(o.method)}</div>
+          </button>`).join('')}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderEasyAccess() {
+  return `<div class="sap-panel sap-panel-pad stack">
+    <strong style="font-size:15px">SAP Easy Access — Display Workspace</strong>
+    <div class="muted">You are at <code>SESSION_MANAGER</code>. Enter <strong>SE24</strong>, <strong>SE11</strong>, or <strong>SEGW</strong> directly in the top-left OK-Code box (no <code>/n</code> needed here). Once inside a transaction, you must use <code>/n&lt;tcode&gt;</code> or <code>/o&lt;tcode&gt;</code>.</div>
+    <div class="grid-2">
+      <button data-exec-cmd="SE24" class="sap-btn" style="text-align:left;padding:12px"><strong class="mono" style="color:var(--primary)">SE24 — Class Builder</strong><div class="muted">Browse ${Object.keys(MODEL.oo).length} OO classes/interfaces, signatures, methods, Where-Used &amp; double-click nav.</div></button>
+      <button data-exec-cmd="SE11" class="sap-btn" style="text-align:left;padding:12px"><strong class="mono" style="color:var(--primary)">SE11 — ABAP Dictionary</strong><div class="muted">Inspect ${Object.keys(MODEL.ddic).length} DDIC tables, structures, table types, data elements &amp; domains.</div></button>
+      <button data-exec-cmd="SEGW" class="sap-btn" style="text-align:left;padding:12px"><strong class="mono" style="color:var(--primary)">SEGW — Gateway Service Builder</strong><div class="muted">Inspect ${MODEL.segw.length} discovered OData service(s) and jump straight into DPC_EXT code.</div></button>
+    </div>
+  </div>`;
+}
+
+function render() {
+  const s = cur();
+  document.getElementById('tcode-input').placeholder = s.tcode === 'SESSION_MANAGER' ? 'SE11, SE24, SEGW' : '/nSE11 or /oSE11';
+  document.getElementById('btn-back').disabled = !s.history.length;
+
+  renderSessionBar();
+  renderSidebar();
+  renderQuickJump();
+  renderBreadcrumbs();
+  renderStatusBar();
+  renderDock();
+
+  const main = document.getElementById('main-pane');
+  if (s.tcode === 'SESSION_MANAGER') main.innerHTML = renderEasyAccess();
+  else if (s.tcode === 'SE24') main.innerHTML = renderSe24();
+  else if (s.tcode === 'SE11') main.innerHTML = renderSe11();
+  else main.innerHTML = renderSegw();
+
+  bindDynamicControls();
+}
+
+function bindDynamicControls() {
+  const s = cur();
+  const mf = document.getElementById('method-filter');
+  if (mf) mf.oninput = e => { s.methodFilter = e.target.value; render(); document.getElementById('method-filter')?.focus(); };
+  const af = document.getElementById('attr-filter');
+  if (af) af.oninput = e => { s.attrFilter = e.target.value; render(); document.getElementById('attr-filter')?.focus(); };
+  const sig = document.getElementById('btn-toggle-sig');
+  if (sig) sig.onclick = () => { s.showSignature = !s.showSignature; render(); };
+
+  document.querySelectorAll('[data-ddic-pick]').forEach(sel => {
+    sel.onchange = e => { if (e.target.value) applyNavigationResult({ action: 'goto', targetKind: 'DDIC', ddicName: e.target.value }); };
+  });
+
+  // Editor toolbar bindings
+  const btnFind = document.getElementById('btn-ed-find');
+  if (btnFind) btnFind.onclick = () => { s.findOpen = !s.findOpen; render(); document.getElementById('inp-editor-find')?.focus(); };
+  const inpFind = document.getElementById('inp-editor-find');
+  if (inpFind) inpFind.oninput = e => { s.findQuery = e.target.value; render(); const el = document.getElementById('inp-editor-find'); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } };
+  const btnFindClose = document.getElementById('btn-find-close');
+  if (btnFindClose) btnFindClose.onclick = () => { s.findOpen = false; s.findQuery = ''; render(); };
+  const btnFindNext = document.getElementById('btn-find-next');
+  if (btnFindNext) btnFindNext.onclick = () => {
+    const marks = [...document.querySelectorAll('#abap-editor-body mark.find-hit')];
+    if (!marks.length) return;
+    const curIdx = marks.findIndex(m => m.classList.contains('find-hit-cur'));
+    marks.forEach(m => m.classList.remove('find-hit-cur'));
+    const next = marks[(curIdx + 1) % marks.length];
+    next.classList.add('find-hit-cur');
+    next.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  };
+
+  const btnGoto = document.getElementById('btn-ed-goto');
+  if (btnGoto) btnGoto.onclick = () => {
+    const ln = Number(prompt('Go to Line number:'));
+    if (ln > 0) { s.jumpLine = ln; render(); scrollToJumpLine(); }
+  };
+
+  const btnFoldAll = document.getElementById('btn-ed-fold-all');
+  if (btnFoldAll) btnFoldAll.onclick = () => {
+    const ranges = computeFoldRanges(getActiveEditorCode().split(/\r?\n/));
+    if (s.foldedStarts.size > 0) s.foldedStarts = new Set();
+    else s.foldedStarts = new Set(Object.keys(ranges).map(Number).filter(n => n > 1));
+    render();
+  };
+
+  const btnWrap = document.getElementById('btn-ed-wrap');
+  if (btnWrap) btnWrap.onclick = () => { s.wordWrap = !s.wordWrap; render(); };
+
+  const btnCopy = document.getElementById('btn-ed-copy');
+  if (btnCopy) btnCopy.onclick = () => {
+    const code = getActiveEditorCode();
+    if (code && navigator.clipboard) {
+      navigator.clipboard.writeText(code);
+      btnCopy.textContent = 'Copied!';
+      setTimeout(() => btnCopy.textContent = 'Copy ABAP', 1300);
+    }
+  };
+}
+
+/* =====================================================================
+   GLOBAL EVENT LISTENERS (SINGLE-CLICK, DOUBLE-CLICK, SHORTCUTS)
+   ===================================================================== */
+document.addEventListener('click', (e) => {
+  // Single click on token inside ABAP editor -> highlight occurrences + info in status bar
+  const tokEl = e.target.closest('[data-tok]');
+  if (tokEl) {
+    const tok = tokEl.dataset.tok;
+    cur().selectedToken = tok;
+    setStatus('info', describeSelectedToken(tok));
+    render();
+    return;
+  }
+
+  const foldEl = e.target.closest('[data-fold-line]');
+  if (foldEl) {
+    const ln = Number(foldEl.dataset.foldLine);
+    if (cur().foldedStarts.has(ln)) cur().foldedStarts.delete(ln);
+    else cur().foldedStarts.add(ln);
+    render();
+    return;
+  }
+
+  const mWu = e.target.closest('[data-method-wu]');
+  if (mWu) {
+    e.stopPropagation();
+    const mname = mWu.dataset.methodWu;
+    const hits = findGlobalWhereUsed(MODEL, mname, cur().objectName);
+    openDock(`Where-Used List: ${mname} (Repository)`, hits);
+    setStatus('success', `Where-Used for method ${mname}: ${hits.length} hit(s).`);
+    renderStatusBar();
+    return;
+  }
+
+  const dWu = e.target.closest('[data-ddic-wu]');
+  if (dWu) {
+    const name = dWu.dataset.ddicWu;
+    const hits = findGlobalWhereUsed(MODEL, name);
+    openDock(`Where-Used List: ${name} (SE11)`, hits);
+    setStatus('success', `Where-Used for ${name}: ${hits.length} hit(s).`);
+    renderStatusBar();
+    return;
+  }
+
+  const dockHit = e.target.closest('[data-dock-hit]');
+  if (dockHit) {
+    const hit = app.dock.hits[Number(dockHit.dataset.dockHit)];
+    if (hit) applyNavigationResult({ action: 'goto', ...hit });
+    return;
+  }
+
+  const ex = e.target.closest('[data-exec-cmd]'); if (ex) { executeCommand(ex.dataset.execCmd); return; }
+  const sw = e.target.closest('[data-switch-sess]'); if (sw) { app.activeIdx = Number(sw.dataset.switchSess); render(); return; }
+  const cl = e.target.closest('[data-close-sess]'); if (cl) { app.sessions.splice(Number(cl.dataset.closeSess), 1); app.activeIdx = Math.min(app.activeIdx, app.sessions.length - 1); render(); return; }
+  const tt = e.target.closest('[data-toggle-tree]'); if (tt) { const n = tt.dataset.toggleTree; if (cur().expandedTree.has(n)) cur().expandedTree.delete(n); else cur().expandedTree.add(n); renderSidebar(); return; }
+  const tm = e.target.closest('[data-tree-method]'); if (tm) { const [o, m] = tm.dataset.treeMethod.split('|'); applyNavigationResult({ action: 'goto', targetKind: 'METHOD_LINE', objectName: o, methodName: m, line: 1 }); return; }
+  const oo = e.target.closest('[data-open-oo]'); if (oo) { applyNavigationResult({ action: 'goto', targetKind: 'OO_OBJ', objectName: oo.dataset.openOo }); return; }
+  const sy = e.target.closest('[data-nav-sym]'); if (sy) {
+    const u = sy.dataset.navSym.toUpperCase();
+    applyNavigationResult({ action: 'goto', targetKind: MODEL.oo[u] ? 'OO_OBJ' : 'DDIC', objectName: u, ddicName: u });
+    return;
+  }
+  const om = e.target.closest('[data-open-method]'); if (om && !om.disabled) { applyNavigationResult({ action: 'goto', targetKind: 'METHOD_LINE', objectName: cur().objectName, methodName: om.dataset.openMethod, line: 1 }); return; }
+  const cm = e.target.closest('[data-close-method]'); if (cm) { cur().activeMethod = null; cur().jumpLine = 0; cur().selectedToken = ''; render(); return; }
+  const tb = e.target.closest('[data-se24-tab]'); if (tb) { cur().tab = tb.dataset.se24Tab; cur().viewMode = 'form'; cur().activeMethod = null; render(); return; }
+  const vm = e.target.closest('[data-view-mode]'); if (vm) { cur().viewMode = vm.dataset.viewMode; cur().activeMethod = null; cur().jumpLine = 0; render(); return; }
+  const sc = e.target.closest('[data-section]'); if (sc) { cur().viewMode = 'section'; cur().sectionName = sc.dataset.section; cur().activeMethod = null; render(); return; }
+  const dt = e.target.closest('[data-ddic-tab]'); if (dt) { cur().ddicTab = dt.dataset.ddicTab; render(); return; }
+  const sj = e.target.closest('[data-segw-jump]'); if (sj) { const [c, m] = sj.dataset.segwJump.split('|'); applyNavigationResult({ action: 'goto', targetKind: 'METHOD_LINE', objectName: c, methodName: m, line: 1 }); return; }
+});
+
+// DOUBLE-CLICK: Usage -> Go to Definition | Definition -> Where-Used!
+document.addEventListener('dblclick', (e) => {
+  // 1. Double-click on a token inside ABAP Editor
+  const tokEl = e.target.closest('[data-tok]');
+  if (tokEl) {
+    e.preventDefault();
+    const s = cur();
+    const tok = tokEl.dataset.tok;
+    const lineNo = Number(tokEl.dataset.line);
+    const col = Number(tokEl.dataset.col);
+    const lines = getActiveEditorCode().split(/\r?\n/);
+    const rawLine = lines[lineNo - 1] || '';
+    const res = resolveDoubleClick(
+      MODEL,
+      { objectName: s.tcode === 'SE24' ? s.objectName : '', methodName: s.activeMethod },
+      tok,
+      lineNo,
+      rawLine,
+      col
+    );
+    applyNavigationResult(res);
+    return;
+  }
+
+  // 2. Double-click on a parameter definition in Signature table -> Where-Used!
+  const pRow = e.target.closest('[data-param-wu]');
+  if (pRow) {
+    const s = cur();
+    const obj = MODEL.oo[s.objectName];
+    const meth = obj?.methods.find(m => m.name === s.activeMethod);
+    if (obj && meth) {
+      const pname = pRow.dataset.paramWu;
+      const hits = findLocalWhereUsed(obj, meth, pname);
+      openDock(`Where-Used List: ${pname} (${obj.name}=>${meth.name})`, hits);
+      setStatus('success', `Where-Used for parameter ${pname}: ${hits.length} hit(s).`);
+      renderStatusBar();
+    }
+    return;
+  }
+
+  // 3. Double-click on an attribute definition in Attributes tab -> Where-Used!
+  const aRow = e.target.closest('[data-attr-wu]');
+  if (aRow) {
+    const aname = aRow.dataset.attrWu;
+    const hits = findGlobalWhereUsed(MODEL, aname, cur().objectName);
+    openDock(`Where-Used List: ${aname} (Repository)`, hits);
+    setStatus('success', `Where-Used for attribute ${aname}: ${hits.length} hit(s).`);
+    renderStatusBar();
+  }
+});
+
+// Keyboard shortcuts (F3 Back, Ctrl+F Find, Ctrl+Shift+F Repo Search, Ctrl+Shift+F3 Where-Used, Ctrl+G Go to Line)
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'F3' && e.ctrlKey && e.shiftKey) { e.preventDefault(); triggerToolbarWhereUsed(); return; }
+  if (e.key === 'F3' && !e.ctrlKey && !e.shiftKey) {
+    e.preventDefault();
+    if (cur().activeMethod && !cur().history.length) { cur().activeMethod = null; render(); }
+    else goBack();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+    e.preventDefault();
+    document.getElementById('search-modal').classList.remove('hidden');
+    document.getElementById('inp-global-search').focus();
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'f') {
+    if (getActiveEditorCode()) {
+      e.preventDefault();
+      cur().findOpen = true;
+      render();
+      document.getElementById('inp-editor-find')?.focus();
+    }
+    return;
+  }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'g' && getActiveEditorCode()) {
+    e.preventDefault();
+    const ln = Number(prompt('Go to Line number:'));
+    if (ln > 0) { cur().jumpLine = ln; render(); scrollToJumpLine(); }
+  }
+});
+
+// Static chrome controls
+document.getElementById('tcode-form').onsubmit = e => {
+  e.preventDefault();
+  const inp = document.getElementById('tcode-input');
+  executeCommand(inp.value);
+  if (app.status.type !== 'error') inp.value = '';
+};
+document.getElementById('btn-back').onclick = goBack;
+document.getElementById('btn-exit-home').onclick = () => executeCommand('/n');
+document.getElementById('btn-cancel-sess').onclick = () => executeCommand('/i');
+document.getElementById('btn-where-used').onclick = triggerToolbarWhereUsed;
+document.getElementById('btn-hierarchy').onclick = () => {
+  if (cur().tcode === 'SE24' && cur().objectName) { cur().viewMode = 'hierarchy'; cur().activeMethod = null; render(); }
+};
+document.getElementById('btn-close-dock').onclick = () => { app.dock.open = false; renderDock(); };
+document.getElementById('btn-theme').onclick = () => document.documentElement.classList.toggle('dark');
+document.getElementById('sidebar-filter').oninput = e => { cur().sidebarFilter = e.target.value; renderSidebar(); };
+document.getElementById('quick-jump').onchange = e => {
+  const u = e.target.value;
+  applyNavigationResult({ action: 'goto', targetKind: MODEL.oo[u] ? 'OO_OBJ' : 'DDIC', objectName: u, ddicName: u });
+};
+
+// Connect Repo Modal
+const connectModal = document.getElementById('connect-modal');
+function openConnectModal() {
+  document.getElementById('inp-repo').value = `${REPO_META.owner}/${REPO_META.repo}`;
+  document.getElementById('inp-branch').value = REPO_META.branch;
+  document.getElementById('inp-token').value = sessionStorage.getItem(TOKEN_KEY) || '';
+  const recent = getRecentRepos();
+  document.getElementById('recent-repos-wrap').innerHTML = recent.length
+    ? `<div class="muted">Recent Repositories:</div><div class="row">${recent.map(r => `<button type="button" data-pick-recent="${esc(r)}" class="sap-btn mono">${esc(r)}</button>`).join('')}</div>`
+    : '';
+  connectModal.classList.remove('hidden');
+}
+document.getElementById('btn-connect-modal').onclick = openConnectModal;
+document.getElementById('btn-close-modal').onclick = () => connectModal.classList.add('hidden');
+document.getElementById('btn-cancel-modal').onclick = () => connectModal.classList.add('hidden');
+document.getElementById('recent-repos-wrap').onclick = e => {
+  const b = e.target.closest('[data-pick-recent]');
+  if (!b) return;
+  const [rp, br] = b.dataset.pickRecent.split('@');
+  document.getElementById('inp-repo').value = rp;
+  document.getElementById('inp-branch').value = br || 'main';
+};
+document.getElementById('connect-form').onsubmit = async e => {
+  e.preventDefault();
+  const [owner, repo] = document.getElementById('inp-repo').value.trim().split('/');
+  const branch = document.getElementById('inp-branch').value.trim() || 'main';
+  const token = document.getElementById('inp-token').value.trim();
+  if (!owner || !repo) return;
+  if (token) sessionStorage.setItem(TOKEN_KEY, token); else sessionStorage.removeItem(TOKEN_KEY);
+  connectModal.classList.add('hidden');
+  await connectRepository({ owner, repo, branch, token });
+};
+document.getElementById('btn-sync-gh').onclick = () => connectRepository({
+  owner: REPO_META.owner, repo: REPO_META.repo, branch: REPO_META.branch, token: sessionStorage.getItem(TOKEN_KEY) || '',
+});
+
+// Global Code Scanner Modal
+const searchModal = document.getElementById('search-modal');
+document.getElementById('btn-global-find').onclick = () => {
+  searchModal.classList.remove('hidden');
+  document.getElementById('inp-global-search').focus();
+};
+document.getElementById('btn-close-search').onclick = () => searchModal.classList.add('hidden');
+document.getElementById('global-search-form').onsubmit = e => {
+  e.preventDefault();
+  const q = document.getElementById('inp-global-search').value;
+  const mc = document.getElementById('chk-search-case').checked;
+  const hits = scanRepository(MODEL, q, mc);
+  const box = document.getElementById('global-search-results');
+  if (!hits.length) {
+    box.innerHTML = `<div class="muted text-center" style="padding:16px">No matches for "${esc(q)}".</div>`;
+    return;
+  }
+  box.innerHTML = `<div class="muted" style="margin-bottom:6px">${hits.length} match(es)</div><table class="alv"><thead><tr><th>Object</th><th>Line</th><th>Snippet</th></tr></thead><tbody>` +
+    hits.map((h, idx) => `<tr class="clickable" data-scan-hit="${idx}"><td class="mono"><strong>${esc(h.subObject)}</strong></td><td class="mono text-right">${h.line || '—'}</td><td class="mono">${esc(h.snippet)}</td></tr>`).join('') + `</tbody></table>`;
+  box.onclick = ev => {
+    const tr = ev.target.closest('[data-scan-hit]');
+    if (!tr) return;
+    searchModal.classList.add('hidden');
+    applyNavigationResult({ action: 'goto', ...hits[Number(tr.dataset.scanHit)] });
+  };
+};
+
+async function connectRepository({ owner, repo, branch, token = '', initialNav = null }) {
+  const badge = document.getElementById('repo-badge');
+  badge.textContent = `Loading ${owner}/${repo}...`;
+  setStatus('info', `Connecting live to GitHub ${owner}/${repo}@${branch}...`);
+  renderStatusBar();
+
+  try {
+    const { model, meta } = await loadGitHubRepo({
+      owner, repo, branch, token,
+      onProgress: msg => { setStatus('info', msg); renderStatusBar(); },
+    });
+    MODEL = model;
+    REPO_META = meta;
+    saveRecentRepo(owner, repo, branch);
+
+    // Update shareable URL query params
+    try {
+      const url = new URL(location.href);
+      url.searchParams.set('repo', `${owner}/${repo}`);
+      url.searchParams.set('branch', branch);
+      history.replaceState(null, '', url.toString());
+    } catch {}
+
+    badge.innerHTML = `<span style="color:var(--success)">&#9679;</span> ${esc(owner)}/${esc(repo)}@${esc(branch)} (${esc(meta.commitSha)})`;
+    app.sessions.forEach(initSessionDefaults);
+
+    if (initialNav?.tcode && VALID_TCODES.has(initialNav.tcode)) cur().tcode = initialNav.tcode;
+    if (initialNav?.obj && MODEL.oo[initialNav.obj]) cur().objectName = initialNav.obj;
+    if (initialNav?.method) cur().activeMethod = initialNav.method;
+
+    setStatus('success', `Connected live: ${Object.keys(MODEL.oo).length} OO objects, ${Object.keys(MODEL.ddic).length} SE11 DDIC objects, ${MODEL.segw.length} SEGW service(s).`);
+    render();
+  } catch (err) {
+    badge.innerHTML = `<span style="color:var(--error)">&#9679;</span> Disconnected`;
+    setStatus('error', err.message);
+    render();
+  }
+}
+
+// Boot
+const initCfg = getInitialRepoConfig();
+connectRepository({
+  owner: initCfg.owner,
+  repo: initCfg.repo,
+  branch: initCfg.branch,
+  token: initCfg.token,
+  initialNav: initCfg,
+});

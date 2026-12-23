@@ -1,0 +1,264 @@
+/* =====================================================================
+   SAP GUI Blue Crystal Theme (+ Optional Belize Dark Toggle)
+   ===================================================================== */
+:root {
+  --bg-top: #eaf3fb;
+  --bg-bottom: #d2e4f4;
+  --card: #ffffff;
+  --sidebar: #dceaf6;
+  --border: #9cbcd8;
+  --grid-line: #c8dced;
+  --fg: #1b2a38;
+  --muted: #4c647a;
+  --primary: #007cc0;
+  --primary-dark: #005a92;
+  --primary-fg: #ffffff;
+  --secondary: #cce4f7;
+  --secondary-fg: #004775;
+  --link: #005a9e;
+  --success: #1f7a38;
+  --warning: #b86e00;
+  --error: #cc1919;
+  --error-bg: #fdeaea;
+  --success-bg: #e7f6ec;
+  --shell-bg: linear-gradient(180deg, #eff6fc 0%, #d3e5f5 52%, #bdd7ee 100%);
+  --toolbar-bg: linear-gradient(180deg, #f5f9fd 0%, #dfecf8 100%);
+  --tabbar-bg: linear-gradient(180deg, #e7f1fa 0%, #d1e3f3 100%);
+  --status-bg: linear-gradient(180deg, #edf4fb 0%, #d5e5f3 100%);
+  --th-bg: linear-gradient(180deg, #eaf3fb 0%, #d4e6f5 100%);
+  --th-fg: #1b3650;
+  --gutter-bg: #eef4fa;
+  --zebra-bg: #f6fafd;
+  --abap-kw: #0000cc;
+  --abap-str: #008000;
+  --abap-cmt: #6c7f91;
+  --abap-num: #a31515;
+  --occ-bg: #fff2a8;
+  --occ-border: #d9b600;
+  --jump-bg: #ffe58f;
+  --find-bg: #ffd666;
+  --find-cur-bg: #fa8c16;
+  --find-cur-fg: #ffffff;
+}
+
+html.dark {
+  --bg-top: #0f1722;
+  --bg-bottom: #0f1722;
+  --card: #15202e;
+  --sidebar: #111b27;
+  --border: #2c4159;
+  --grid-line: #223447;
+  --fg: #e5eff8;
+  --muted: #8ea7bf;
+  --primary: #39a0ed;
+  --primary-dark: #1f7bc2;
+  --primary-fg: #07121c;
+  --secondary: #1d3247;
+  --secondary-fg: #a7d5fa;
+  --link: #5cb8ff;
+  --success: #3fb950;
+  --warning: #e0a82e;
+  --error: #f85149;
+  --error-bg: #3b1719;
+  --success-bg: #132e1e;
+  --shell-bg: linear-gradient(180deg, #1a293b 0%, #132030 100%);
+  --toolbar-bg: linear-gradient(180deg, #182636 0%, #121d2b 100%);
+  --tabbar-bg: linear-gradient(180deg, #162332 0%, #101a26 100%);
+  --status-bg: linear-gradient(180deg, #162332 0%, #0f1824 100%);
+  --th-bg: linear-gradient(180deg, #1c2d40 0%, #152333 100%);
+  --th-fg: #c7def3;
+  --gutter-bg: #111b27;
+  --zebra-bg: #192636;
+  --abap-kw: #66b8ff;
+  --abap-str: #6fd67e;
+  --abap-cmt: #7e94aa;
+  --abap-num: #f2a65a;
+  --occ-bg: #453c16;
+  --occ-border: #b89600;
+  --jump-bg: #3d3111;
+  --find-bg: #544112;
+  --find-cur-bg: #d97706;
+  --find-cur-fg: #ffffff;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  font-family: "72", "Segoe UI", Tahoma, Arial, sans-serif;
+  background: linear-gradient(180deg, var(--bg-top) 0%, var(--bg-bottom) 100%);
+  color: var(--fg);
+  font-size: 13px;
+}
+button, select, input { font: inherit; color: inherit; }
+.mono { font-family: "Consolas", "Courier New", ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+/* Layout */
+.app-root { min-height: 100vh; display: flex; flex-direction: column; }
+.sap-shell { background: var(--shell-bg); border-bottom: 1px solid var(--border); box-shadow: inset 0 2px 0 var(--primary); padding: 6px 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.sap-toolbar { background: var(--toolbar-bg); border-bottom: 1px solid var(--border); padding: 4px 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.sap-breadcrumb-bar { background: var(--card); border-bottom: 1px solid var(--border); padding: 5px 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.workspace { flex: 1 1 auto; display: flex; min-height: 0; }
+.sidebar { width: 270px; flex-shrink: 0; background: var(--sidebar); border-right: 1px solid var(--border); padding: 10px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; max-height: calc(100vh - 132px); }
+.main-col { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; max-height: calc(100vh - 132px); }
+.main-pane { flex: 1 1 auto; min-width: 0; padding: 12px; overflow: auto; }
+.bottom-dock { border-top: 2px solid var(--primary); background: var(--card); max-height: 36vh; display: flex; flex-direction: column; }
+.bottom-dock.hidden { display: none; }
+.bottom-dock-head { background: var(--tabbar-bg); border-bottom: 1px solid var(--border); padding: 5px 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 700; }
+.bottom-dock-body { overflow: auto; flex: 1; }
+
+@media (max-width: 820px) {
+  .workspace { flex-direction: column; }
+  .sidebar { width: 100%; max-height: 220px; border-right: none; border-bottom: 1px solid var(--border); }
+  .main-col { max-height: none; }
+}
+
+/* SAP Blue Crystal Controls */
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.row-between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+
+.sap-panel { background: var(--card); border: 1px solid var(--border); border-radius: 3px; box-shadow: 0 1px 2px rgba(0, 60, 110, 0.08); }
+.sap-panel-pad { padding: 10px 12px; }
+
+.sap-btn {
+  background: linear-gradient(180deg, #ffffff 0%, #e7f1fa 100%);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 4px 9px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+html.dark .sap-btn { background: linear-gradient(180deg, #1e2f42 0%, #162434 100%); }
+.sap-btn:hover:not(:disabled) { background: linear-gradient(180deg, #ffffff 0%, #cce4f7 100%); border-color: var(--primary); }
+html.dark .sap-btn:hover:not(:disabled) { background: #22384f; }
+.sap-btn:disabled { opacity: 0.45; cursor: default; }
+
+.sap-btn-primary {
+  background: linear-gradient(180deg, #148ed1 0%, #0070b0 100%);
+  color: #ffffff;
+  border: 1px solid #005a92;
+  border-radius: 3px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sap-btn-back { background: linear-gradient(180deg, #42a842 0%, #247824 100%); color: #fff; border: 1px solid #1d611d; border-radius: 3px; padding: 4px 9px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.sap-btn-exit { background: linear-gradient(180deg, #f2b438 0%, #c98600 100%); color: #fff; border: 1px solid #a86f00; border-radius: 3px; padding: 4px 9px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.sap-btn-cancel { background: linear-gradient(180deg, #e04646 0%, #b81818 100%); color: #fff; border: 1px solid #961010; border-radius: 3px; padding: 4px 9px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.sap-btn-back:disabled { opacity: 0.45; cursor: default; }
+
+.tcode-exec {
+  background: linear-gradient(180deg, #42a842 0%, #247824 100%);
+  color: #ffffff;
+  border: 1px solid #1d611d;
+  border-radius: 9999px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sap-input {
+  background: var(--card);
+  border: 1px solid #7ca4c7;
+  border-radius: 3px;
+  padding: 4px 8px;
+  font-size: 12px;
+  box-shadow: inset 0 1px 2px rgba(0, 50, 95, 0.08);
+}
+.sap-input:focus { outline: 2px solid var(--primary); outline-offset: -1px; }
+
+/* SE24 Tabs */
+.sap-tabbar { background: var(--tabbar-bg); border-bottom: 1px solid var(--border); padding: 6px 8px 0; display: flex; gap: 3px; overflow-x: auto; }
+.sap-tab { padding: 6px 12px; font-size: 12px; white-space: nowrap; cursor: pointer; border-radius: 3px 3px 0 0; }
+.sap-tab-active { background: var(--card); color: var(--primary-dark); border: 1px solid var(--border); border-top: 3px solid var(--primary); border-bottom-color: var(--card); margin-bottom: -1px; font-weight: 700; }
+html.dark .sap-tab-active { color: var(--primary); }
+.sap-tab-idle { background: transparent; color: var(--muted); border: 1px solid transparent; border-top: 3px solid transparent; }
+.sap-tab-idle:hover { background: rgba(255, 255, 255, 0.45); color: var(--fg); }
+
+/* ALV / SE24 Tables */
+.table-wrap { overflow-x: auto; }
+table.alv { border-collapse: collapse; width: 100%; border: 1px solid var(--grid-line); font-size: 12px; background: var(--card); }
+table.alv th, table.alv td { border-bottom: 1px solid var(--grid-line); border-right: 1px solid var(--grid-line); padding: 5px 9px; vertical-align: top; }
+table.alv th { background: var(--th-bg); color: var(--th-fg); font-weight: 700; text-align: left; white-space: nowrap; }
+table.alv tbody tr:nth-child(even) { background: var(--zebra-bg); }
+table.alv tbody tr.clickable { cursor: pointer; }
+table.alv tbody tr.clickable:hover { background: var(--secondary) !important; }
+table.alv tbody tr.row-highlight { background: var(--jump-bg) !important; }
+
+/* SE80 Tree */
+.tree-group-title { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 4px 0; }
+.tree-item { width: 100%; text-align: left; padding: 4px 7px; border-radius: 3px; border: 1px solid transparent; background: transparent; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 12px; }
+.tree-item:hover { background: var(--secondary); border-color: var(--border); }
+.tree-item.active { background: var(--primary); color: var(--primary-fg); font-weight: 600; }
+.tree-children { padding-left: 14px; border-left: 1px dashed var(--border); margin-left: 8px; display: flex; flex-direction: column; gap: 2px; }
+.tree-subitem { width: 100%; text-align: left; padding: 2px 6px; border: none; background: transparent; cursor: pointer; font-size: 11px; color: var(--fg); border-radius: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-subitem:hover { background: var(--secondary); }
+.tree-subitem.active { background: var(--secondary); color: var(--primary-dark); font-weight: 700; }
+
+/* ABAP Editor */
+.editor-shell { background: var(--card); border: 1px solid var(--border); border-radius: 3px; overflow: hidden; }
+.editor-bar { background: var(--toolbar-bg); border-bottom: 1px solid var(--border); padding: 5px 10px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+.editor-body { overflow: auto; font-family: "Consolas", "Courier New", ui-monospace, monospace; font-size: 12.5px; line-height: 1.5; }
+.editor-body.wrap .code-text { white-space: pre-wrap; word-break: break-word; }
+.code-line { display: flex; min-width: max-content; }
+.editor-body.wrap .code-line { min-width: 0; }
+.code-line:hover { background: var(--secondary); }
+.code-line.line-jump { background: var(--jump-bg) !important; animation: sapFlash 1.4s ease-out; }
+.code-line.line-folded-hidden { display: none; }
+@keyframes sapFlash { 0% { background: #ffd666; } 100% { background: var(--jump-bg); } }
+.code-gutter {
+  background: var(--gutter-bg);
+  border-right: 1px solid var(--grid-line);
+  color: var(--muted);
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 0 7px 0 4px;
+  min-width: 56px;
+  flex-shrink: 0;
+}
+.fold-btn { border: 1px solid var(--border); background: var(--card); color: var(--muted); width: 13px; height: 13px; font-size: 10px; line-height: 10px; padding: 0; cursor: pointer; border-radius: 2px; display: inline-flex; align-items: center; justify-content: center; }
+.code-text { padding: 0 10px; white-space: pre; flex: 1; }
+.fold-badge { display: inline-block; margin-left: 6px; padding: 0 5px; font-size: 11px; border: 1px solid var(--border); border-radius: 3px; background: var(--sidebar); color: var(--muted); cursor: pointer; }
+
+/* ABAP Tokens */
+.abap-kw { color: var(--abap-kw); font-weight: 700; }
+.abap-str { color: var(--abap-str); }
+.abap-cmt { color: var(--abap-cmt); font-style: italic; }
+.abap-num { color: var(--abap-num); }
+.abap-id { cursor: pointer; border-radius: 2px; }
+.abap-id:hover { text-decoration: underline; text-decoration-style: dotted; }
+.abap-sym { color: var(--link); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; border-radius: 2px; }
+.abap-occ { background: var(--occ-bg); box-shadow: inset 0 0 0 1px var(--occ-border); }
+.find-hit { background: var(--find-bg); border-radius: 2px; }
+.find-hit-cur { background: var(--find-cur-bg); color: var(--find-cur-fg); border-radius: 2px; }
+
+/* Badges, Links & Status */
+.badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 10px; font-size: 11px; border: 1px solid var(--border); background: var(--card); }
+.badge-active { color: var(--success); font-weight: 700; }
+.link-btn { color: var(--link); text-decoration: underline; background: none; border: none; padding: 0; cursor: pointer; font-family: inherit; font-size: inherit; }
+.sap-status { padding: 5px 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.status-error { background: var(--error-bg); color: var(--error); border-top: 1px solid #e0a3a3; }
+.status-success { background: var(--success-bg); color: var(--success); border-top: 1px solid #9fd4ae; }
+.status-info { background: var(--status-bg); color: var(--fg); border-top: 1px solid var(--border); }
+
+/* Modal */
+.modal-backdrop { position: fixed; inset: 0; background: rgba(10, 25, 45, 0.45); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 16px; }
+.modal-backdrop.hidden { display: none; }
+.modal-box { background: var(--card); border: 1px solid var(--border); border-radius: 4px; width: 100%; max-width: 540px; box-shadow: 0 10px 30px rgba(0, 30, 60, 0.25); overflow: hidden; }
+.modal-head { background: var(--shell-bg); border-bottom: 1px solid var(--border); padding: 9px 14px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
+.modal-body { padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: 12px; }
+.muted { color: var(--muted); }
+.text-right { text-align: right; }
+.text-center { text-align: center; }
+.hidden { display: none !important; }
