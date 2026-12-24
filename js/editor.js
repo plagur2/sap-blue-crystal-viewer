@@ -209,7 +209,7 @@ export function renderAbapEditor({
       <div class="row">
         <strong>${esc(title)}</strong>
         <span class="muted mono">${lines.length} lines</span>
-        ${selectedToken ? `<span class="badge mono">Selected: <strong>${esc(selectedToken)}</strong></span>` : ''}
+        <span id="ed-selected-badge" class="badge mono ${selectedToken ? '' : 'hidden'}">Selected: <strong>${esc(selectedToken)}</strong></span>
       </div>
       <div class="row">
         <button id="btn-ed-find" class="sap-btn" title="Find in Code (Ctrl+F)">Find (Ctrl+F)</button>

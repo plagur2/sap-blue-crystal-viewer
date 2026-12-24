@@ -244,15 +244,120 @@ export function findGlobalWhereUsed(model, symbolName, ownerHint = '') {
 }
 
 /**
+ * Finds a method implementation starting from `startCls` (walking superclasses,
+ * and if `startCls` is an interface or abstract/empty body, resolving to concrete
+ * implementing classes in `model.oo`).
+ */
+function resolveMethodTarget(model, startCls, methodSym) {
+  const sym = methodSym.toUpperCase();
+  const shortSym = sym.includes('~') ? sym.split('~')[1] : sym;
+
+  // 1. Walk class & superclass chain
+  let cursor = startCls;
+  const visited = new Set();
+  while (cursor && !visited.has(cursor.name)) {
+    visited.add(cursor.name);
+    const tm = (cursor.methods || []).find(
+      m => m.name === sym || m.name.endsWith('~' + shortSym) || (sym.includes('~') && m.name === shortSym)
+    );
+    if (tm) {
+      if (tm.code && tm.code.trim()) {
+        return {
+          action: 'goto',
+          targetKind: 'METHOD_LINE',
+          objectName: cursor.name,
+          methodName: tm.name,
+          line: 1,
+          info: `Opened method ${cursor.name}=>${tm.name}`,
+        };
+      }
+      // Interface method or empty body: try finding a concrete implementing class in repo
+      if (cursor.kind === 'INTF') {
+        const impl = findInterfaceMethodImpl(model, cursor.name, shortSym);
+        if (impl) return impl;
+      }
+      return {
+        action: 'goto',
+        targetKind: 'METHOD_LINE',
+        objectName: cursor.name,
+        methodName: tm.name,
+        line: 1,
+        info: `Opened method declaration ${cursor.name}=>${tm.name}`,
+      };
+    }
+    cursor = cursor.superclass ? model.oo[cursor.superclass] : null;
+  }
+
+  // 2. If startCls is an interface (even if method is inherited by interface), check implementers
+  if (startCls?.kind === 'INTF') {
+    const impl = findInterfaceMethodImpl(model, startCls.name, shortSym);
+    if (impl) return impl;
+  }
+
+  return null;
+}
+
+function findInterfaceMethodImpl(model, intfName, shortMethodName) {
+  const fullName = `${intfName.toUpperCase()}~${shortMethodName.toUpperCase()}`;
+  const candidates = [];
+  for (const o of Object.values(model.oo)) {
+    if (o.kind !== 'CLAS') continue;
+    const m = (o.methods || []).find(
+      x => (x.name === fullName || (x.name === shortMethodName.toUpperCase() && (o.interfaces || []).some(i => i.name === intfName.toUpperCase())))
+        && x.code && x.code.trim()
+    );
+    if (m) candidates.push({ objectName: o.name, methodName: m.name });
+  }
+  if (candidates.length) {
+    const first = candidates[0];
+    return {
+      action: 'goto',
+      targetKind: 'METHOD_LINE',
+      objectName: first.objectName,
+      methodName: first.methodName,
+      line: 1,
+      info: `Opened implementation ${first.objectName}=>${first.methodName} (implements ${intfName}=>${shortMethodName})`,
+    };
+  }
+  return null;
+}
+
+function findAnyRepoMethodWithCode(model, methodSym) {
+  const sym = methodSym.toUpperCase();
+  const shortSym = sym.includes('~') ? sym.split('~')[1] : sym;
+  const withCode = [];
+  for (const o of Object.values(model.oo)) {
+    const m = (o.methods || []).find(x => x.name === sym || x.name.endsWith('~' + shortSym));
+    if (m && m.code && m.code.trim()) {
+      withCode.push({ objectName: o.name, methodName: m.name });
+    }
+  }
+  if (withCode.length) {
+    const first = withCode[0];
+    return {
+      action: 'goto',
+      targetKind: 'METHOD_LINE',
+      objectName: first.objectName,
+      methodName: first.methodName,
+      line: 1,
+      info: `Opened method ${first.objectName}=>${first.methodName}`,
+    };
+  }
+  return null;
+}
+
+/**
  * Resolves the target action when the user DOUBLE-CLICKS an identifier in the ABAP Editor:
- *   - On a DEFINITION -> { action: 'where_used', symbol, scope, ownerHint, hits }
- *   - On a USAGE      -> { action: 'goto', targetKind, ... }
+ *   - On a METHOD call or METHODS declaration -> jumps straight to its implementation code
+ *   - On a local variable / param / attr / object USAGE -> jumps to its definition
+ *   - On a local variable / class / DDIC / METHOD-header DEFINITION -> opens Where-Used
  */
 export function resolveDoubleClick(model, ctx, token, lineNo, rawLine, tokenStartCol) {
   const sym = token.toUpperCase();
   const obj = ctx.objectName ? model.oo[ctx.objectName] : null;
   const method = obj && ctx.methodName ? obj.methods.find(m => m.name === ctx.methodName) : null;
   const before = rawLine.slice(0, Math.max(0, tokenStartCol));
+  const after = rawLine.slice(Math.max(0, tokenStartCol + token.length));
 
   // Check if preceded by receiver-> or CLASS=>
   const mStatic = before.match(/([A-Za-z_\/][A-Za-z0-9_\/]*)=>\s*$/);
@@ -263,50 +368,53 @@ export function resolveDoubleClick(model, ctx, token, lineNo, rawLine, tokenStar
     const targetClsName = mStatic[1].toUpperCase();
     const targetCls = model.oo[targetClsName];
     if (targetCls) {
-      const tm = targetCls.methods.find(m => m.name === sym);
-      if (tm) {
-        return { action: 'goto', targetKind: 'METHOD_LINE', objectName: targetCls.name, methodName: tm.name, line: 1 };
-      }
+      const mRes = resolveMethodTarget(model, targetCls, sym);
+      if (mRes) return mRes;
       const ta = targetCls.attributes.find(a => a.name === sym || a.name.startsWith(sym + '-'));
       if (ta) {
         return { action: 'goto', targetKind: 'OO_ATTR', objectName: targetCls.name, attrName: ta.name };
       }
     }
+    const anyM = findAnyRepoMethodWithCode(model, sym);
+    if (anyM) return anyM;
   }
 
-  // 2. Instance member access: lo_obj->method_or_attr / me->method / super->method
-  if (mInst && obj) {
-    const recv = mInst[1].toUpperCase();
+  // 2. Instance member access: lo_obj->method_or_attr / me->method / super->method / chained()->method
+  if (mInst || /->\s*$/.test(before)) {
+    const recv = mInst ? mInst[1].toUpperCase() : '';
     let targetCls = null;
-    if (recv === 'ME') {
-      targetCls = obj;
-    } else if (recv === 'SUPER' && obj.superclass) {
-      targetCls = model.oo[obj.superclass];
-    } else {
-      // Check method local declarations
-      const loc = method?.localDecls?.[recv];
-      if (loc?.refClass && model.oo[loc.refClass]) targetCls = model.oo[loc.refClass];
-      // Check method parameters
-      if (!targetCls && method) {
-        const prm = method.parameters.find(p => p.name === recv);
-        if (prm && model.oo[prm.type]) targetCls = model.oo[prm.type];
-      }
-      // Check class attributes (e.g. mo_diff_utils -> ZCL_ADO_CTS_DIFF_UTILS)
-      if (!targetCls) {
-        const attr = obj.attributes.find(a => a.name === recv);
-        if (attr && model.oo[attr.type]) targetCls = model.oo[attr.type];
+    if (obj && recv) {
+      if (recv === 'ME') {
+        targetCls = obj;
+      } else if (recv === 'SUPER' && obj.superclass) {
+        targetCls = model.oo[obj.superclass];
+      } else {
+        // Check method local declarations
+        const loc = method?.localDecls?.[recv];
+        if (loc?.refClass && model.oo[loc.refClass]) targetCls = model.oo[loc.refClass];
+        // Check method parameters
+        if (!targetCls && method) {
+          const prm = method.parameters.find(p => p.name === recv);
+          if (prm && model.oo[prm.type]) targetCls = model.oo[prm.type];
+        }
+        // Check class attributes (e.g. mo_diff_utils -> ZCL_ADO_CTS_DIFF_UTILS, mo_git_client -> ZIF_ADO_GIT_CLIENT)
+        if (!targetCls) {
+          const attr = obj.attributes.find(a => a.name === recv);
+          if (attr && model.oo[attr.type]) targetCls = model.oo[attr.type];
+        }
       }
     }
     if (targetCls) {
-      const tm = targetCls.methods.find(m => m.name === sym || m.name.endsWith('~' + sym));
-      if (tm) {
-        return { action: 'goto', targetKind: 'METHOD_LINE', objectName: targetCls.name, methodName: tm.name, line: 1 };
-      }
+      const mRes = resolveMethodTarget(model, targetCls, sym);
+      if (mRes) return mRes;
       const ta = targetCls.attributes.find(a => a.name === sym);
       if (ta) {
         return { action: 'goto', targetKind: 'OO_ATTR', objectName: targetCls.name, attrName: ta.name };
       }
     }
+    // Chained or inferred-type fallback: jump directly to matching method implementation in repo
+    const anyM = findAnyRepoMethodWithCode(model, sym);
+    if (anyM) return anyM;
   }
 
   // 3. Inside a Method Editor: check Method header, Local Variables, and Parameters
@@ -358,7 +466,7 @@ export function resolveDoubleClick(model, ctx, token, lineNo, rawLine, tokenStar
     }
   }
 
-  // 4. Class attribute or constant in current class (usage vs definition in section/source)
+  // 4. Class attribute / constant or method in current class (or superclass)
   if (obj) {
     const attr = obj.attributes.find(a => a.name === sym);
     if (attr) {
@@ -380,26 +488,20 @@ export function resolveDoubleClick(model, ctx, token, lineNo, rawLine, tokenStar
       };
     }
 
-    // Direct call to another method of the same class (or interface method in same class)
-    const ownMethod = obj.methods.find(m => m.name === sym || m.name.endsWith('~' + sym));
-    if (ownMethod) {
-      const isDefLine = /^\s*(?:METHODS|CLASS-METHODS|METHOD)\s+/i.test(rawLine);
-      if (isDefLine) {
-        return {
-          action: 'where_used',
-          symbol: ownMethod.name,
-          scope: 'Repository',
-          hits: findGlobalWhereUsed(model, ownMethod.name, obj.name),
-        };
-      }
-      return {
-        action: 'goto',
-        targetKind: 'METHOD_LINE',
-        objectName: obj.name,
-        methodName: ownMethod.name,
-        line: 1,
-      };
-    }
+    // Method of current class or superclass:
+    // - Double-clicking a call `foo( ... )` OR `METHODS foo` / `CLASS-METHODS foo` in section/source -> move directly to its code!
+    // - Double-clicking `METHOD foo.` inside full Source Code-Based view -> move directly to its code in the Method Editor!
+    const ownRes = resolveMethodTarget(model, obj, sym);
+    if (ownRes) return ownRes;
+  }
+
+  // 4b. Interface-qualified method name anywhere in code (e.g. `zif_ado_git_client~ensure_repository`)
+  if (sym.includes('~')) {
+    const [intfPart, methPart] = sym.split('~');
+    const impl = findInterfaceMethodImpl(model, intfPart, methPart);
+    if (impl) return impl;
+    const anyM = findAnyRepoMethodWithCode(model, sym);
+    if (anyM) return anyM;
   }
 
   // 5. Global OO Class / Interface
@@ -428,6 +530,12 @@ export function resolveDoubleClick(model, ctx, token, lineNo, rawLine, tokenStar
       };
     }
     return { action: 'goto', targetKind: 'DDIC', ddicName: sym };
+  }
+
+  // 6b. Syntactic method call `foo(` anywhere -> jump to matching method code in repo
+  if (/^\s*\(/.test(after)) {
+    const anyM = findAnyRepoMethodWithCode(model, sym);
+    if (anyM) return anyM;
   }
 
   // 7. Fallback: repo-wide where-used search if symbol appears anywhere

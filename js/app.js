@@ -39,6 +39,7 @@ function createSession(tcode = 'SE24') {
     findOpen: false,
     findQuery: '',
     methodFilter: '',
+    selectedMethodRow: '',
     attrFilter: '',
     ddicName: '',
     ddicTab: 'Fields',
@@ -376,9 +377,32 @@ function describeSelectedToken(tok) {
   if (attr) {
     return `${attr.visibility} ${attr.level} ${attr.name} (${attr.typing} ${attr.type}) — Double-click to navigate.`;
   }
+  const ownM = obj?.methods?.find(m => m.name === u || m.name.endsWith('~' + u));
+  if (ownM) {
+    return `Method ${obj.name}=>${ownM.name} (${ownM.visibility} ${ownM.level}) — Double-click to jump to its code.`;
+  }
   if (MODEL.oo[u]) return `${MODEL.oo[u].kind} ${u}: ${MODEL.oo[u].description || 'Repository object'} — Double-click to open in SE24.`;
   if (MODEL.ddic[u]) return `SE11 ${MODEL.ddic[u].kind} ${u}: ${MODEL.ddic[u].description || 'DDIC object'} — Double-click to open in SE11.`;
-  return `Selected symbol: ${u} — Double-click to navigate or press Ctrl+Shift+F3 for Where-Used.`;
+  return `Selected symbol: ${u} — Double-click to jump to code/definition or press Ctrl+Shift+F3 for Where-Used.`;
+}
+
+/**
+ * Updates token occurrence highlighting & status bar IN-PLACE without rebuilding DOM,
+ * so the browser's native `dblclick` event always fires reliably on the clicked token!
+ */
+function selectTokenInPlace(tok) {
+  const up = tok.toUpperCase();
+  cur().selectedToken = up;
+  document.querySelectorAll('#abap-editor-body [data-tok]').forEach(el => {
+    el.classList.toggle('abap-occ', el.dataset.tok === up);
+  });
+  const badge = document.getElementById('ed-selected-badge');
+  if (badge) {
+    badge.classList.remove('hidden');
+    badge.innerHTML = `Selected: <strong>${esc(up)}</strong>`;
+  }
+  setStatus('info', describeSelectedToken(up));
+  renderStatusBar();
 }
 
 /* =====================================================================
@@ -721,19 +745,23 @@ function renderSe24() {
     const list = obj.methods.filter(m => !q || m.name.includes(q) || (m.description || '').toUpperCase().includes(q));
     html += `<div class="row-between" style="margin-bottom:8px">
       <input id="method-filter" type="text" class="sap-input" style="width:240px" value="${esc(s.methodFilter)}" placeholder="Filter methods..." />
-      <span class="muted">Click method name to open code · Click WU for Where-Used</span>
+      <span class="muted">Double-click a method row to jump to its code · Click WU for Where-Used</span>
     </div>`;
     html += !list.length
       ? `<div class="muted text-center" style="padding:18px">No methods declared.</div>`
-      : `<div class="table-wrap"><table class="alv"><thead><tr><th>Method</th><th>Level</th><th>Visibility</th><th>Signature</th><th>Lines</th><th>Where-Used</th><th>Description</th></tr></thead><tbody>` +
+      : `<div class="table-wrap"><table class="alv"><thead><tr><th>Method</th><th>Level</th><th>Visibility</th><th>Signature</th><th>Lines</th><th>Actions</th><th>Description</th></tr></thead><tbody>` +
         list.map(m => {
           const lc = m.code ? m.code.split('\n').length : 0;
           const b = [m.redefinition ? 'Redef' : '', m.forTesting ? 'Test' : '', m.parameters.length ? `${m.parameters.length}p` : '', m.exceptions.length ? `${m.exceptions.length}e` : ''].filter(Boolean).join(' · ');
-          return `<tr class="clickable" data-open-method="${esc(m.name)}">
-            <td class="mono"><strong class="link-btn">${esc(m.name)}</strong></td>
+          const selCls = s.selectedMethodRow === m.name ? 'row-highlight' : '';
+          return `<tr class="clickable ${selCls}" data-method-row="${esc(m.name)}" title="Double-click to open ABAP code of ${esc(m.name)}">
+            <td class="mono"><strong style="color:var(--link)">${esc(m.name)}</strong></td>
             <td>${esc(m.level)}</td><td>${esc(m.visibility)}</td>
             <td class="muted">${esc(b || '—')}</td><td class="mono text-right">${lc || '—'}</td>
-            <td><button class="sap-btn" style="padding:1px 6px;font-size:11px" data-method-wu="${esc(m.name)}">WU</button></td>
+            <td><div class="row" style="gap:4px">
+              <button class="sap-btn" style="padding:1px 6px;font-size:11px" data-open-method="${esc(m.name)}">Code</button>
+              <button class="sap-btn" style="padding:1px 6px;font-size:11px" data-method-wu="${esc(m.name)}">WU</button>
+            </div></td>
             <td class="muted">${esc(m.description || '—')}</td>
           </tr>`;
         }).join('') + `</tbody></table></div>`;
@@ -942,13 +970,23 @@ function bindDynamicControls() {
    GLOBAL EVENT LISTENERS (SINGLE-CLICK, DOUBLE-CLICK, SHORTCUTS)
    ===================================================================== */
 document.addEventListener('click', (e) => {
-  // Single click on token inside ABAP editor -> highlight occurrences + info in status bar
+  // Single click on token inside ABAP editor -> highlight occurrences IN-PLACE (keeps DOM alive for dblclick!)
   const tokEl = e.target.closest('[data-tok]');
   if (tokEl) {
-    const tok = tokEl.dataset.tok;
-    cur().selectedToken = tok;
-    setStatus('info', describeSelectedToken(tok));
-    render();
+    selectTokenInPlace(tokEl.dataset.tok);
+    return;
+  }
+
+  // Single click on SE24 Methods row (outside action buttons) -> select/highlight row in-place (ready for dblclick!)
+  const mRow = e.target.closest('[data-method-row]');
+  if (mRow && !e.target.closest('button')) {
+    const mname = mRow.dataset.methodRow;
+    cur().selectedMethodRow = mname;
+    document.querySelectorAll('[data-method-row]').forEach(tr => {
+      tr.classList.toggle('row-highlight', tr.dataset.methodRow === mname);
+    });
+    setStatus('info', `Selected method ${mname} — Double-click to move to its ABAP code.`);
+    renderStatusBar();
     return;
   }
 
@@ -1009,8 +1047,30 @@ document.addEventListener('click', (e) => {
   const sj = e.target.closest('[data-segw-jump]'); if (sj) { const [c, m] = sj.dataset.segwJump.split('|'); applyNavigationResult({ action: 'goto', targetKind: 'METHOD_LINE', objectName: c, methodName: m, line: 1 }); return; }
 });
 
-// DOUBLE-CLICK: Usage -> Go to Definition | Definition -> Where-Used!
+// DOUBLE-CLICK: Method -> Code | Usage -> Go to Definition | Definition -> Where-Used!
 document.addEventListener('dblclick', (e) => {
+  // 0. Double-click on a method row in SE24 Methods tab -> open its ABAP code!
+  const mRow = e.target.closest('[data-method-row]');
+  if (mRow && !e.target.closest('button')) {
+    e.preventDefault();
+    const mname = mRow.dataset.methodRow;
+    const obj = MODEL.oo[cur().objectName];
+    // If viewing an interface, jump to implementing class method code if one exists!
+    if (obj?.kind === 'INTF') {
+      const res = resolveDoubleClick(MODEL, { objectName: obj.name, methodName: null }, mname, 1, `METHODS ${mname}.`, 8);
+      if (res) { applyNavigationResult(res); return; }
+    }
+    applyNavigationResult({
+      action: 'goto',
+      targetKind: 'METHOD_LINE',
+      objectName: cur().objectName,
+      methodName: mname,
+      line: 1,
+      info: `Opened method ${cur().objectName}=>${mname}`,
+    });
+    return;
+  }
+
   // 1. Double-click on a token inside ABAP Editor
   const tokEl = e.target.closest('[data-tok]');
   if (tokEl) {

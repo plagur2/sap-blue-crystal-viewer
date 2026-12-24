@@ -85,6 +85,52 @@ const resCall = resolveDoubleClick(
 );
 assert(resCall.action === 'goto' && resCall.objectName === 'ZCL_ADO_CTS_DIFF_UTILS' && resCall.methodName === 'BUILD_GIT_PUSH_PAYLOAD', 'Instance method call resolution failed');
 
+// Test 5b: Double-click `lo_client->ensure_repository` (inline var returning ZIF_ADO_GIT_CLIENT -> concrete class impl!)
+const intfCallIdx = syncLines.findIndex(l => /lo_client->ensure_repository/i.test(l));
+assert(intfCallIdx >= 0, 'Could not locate lo_client->ensure_repository call');
+const resIntfCall = resolveDoubleClick(
+  model,
+  { objectName: 'ZCL_IM_ADO_CTS_RELEASE', methodName: 'SYNC_DIFF_WITH_CONFIG' },
+  'ensure_repository',
+  intfCallIdx + 1,
+  syncLines[intfCallIdx],
+  syncLines[intfCallIdx].toLowerCase().indexOf('ensure_repository')
+);
+assert(
+  resIntfCall.action === 'goto' && resIntfCall.objectName === 'ZCL_ADO_GIT_CLIENT' && resIntfCall.methodName === 'ZIF_ADO_GIT_CLIENT~ENSURE_REPOSITORY',
+  'Interface-typed method call should jump to concrete ZCL_ADO_GIT_CLIENT implementation, got ' + JSON.stringify(resIntfCall)
+);
+
+// Test 5c: Double-click `METHODS is_code_object` in Class Definition / Section -> jumps to method code
+const resDeclMethod = resolveDoubleClick(
+  model,
+  { objectName: 'ZCL_ADO_CTS_DIFF_UTILS', methodName: null },
+  'is_code_object',
+  40,
+  '      is_code_object',
+  6
+);
+assert(
+  resDeclMethod.action === 'goto' && resDeclMethod.objectName === 'ZCL_ADO_CTS_DIFF_UTILS' && resDeclMethod.methodName === 'IS_CODE_OBJECT',
+  'Dblclick method in class definition should jump to its code, got ' + JSON.stringify(resDeclMethod)
+);
+
+// Test 5d: Double-click direct same-class method call `resolve_git_client(` inside SYNC_DIFF_WITH_CONFIG
+const directIdx = syncLines.findIndex(l => /resolve_git_client\s*\(/i.test(l));
+assert(directIdx >= 0, 'Could not locate direct resolve_git_client( call');
+const resDirect = resolveDoubleClick(
+  model,
+  { objectName: 'ZCL_IM_ADO_CTS_RELEASE', methodName: 'SYNC_DIFF_WITH_CONFIG' },
+  'resolve_git_client',
+  directIdx + 1,
+  syncLines[directIdx],
+  syncLines[directIdx].toLowerCase().indexOf('resolve_git_client')
+);
+assert(
+  resDirect.action === 'goto' && resDirect.objectName === 'ZCL_IM_ADO_CTS_RELEASE' && resDirect.methodName === 'RESOLVE_GIT_CLIENT',
+  'Dblclick direct method call should jump to its code, got ' + JSON.stringify(resDirect)
+);
+
 // Test 6: Double-click `METHOD is_code_object.` -> Global Where-Used
 const isCodeM = model.oo.ZCL_ADO_CTS_DIFF_UTILS.methods.find(m => m.name === 'IS_CODE_OBJECT');
 const line1 = isCodeM.code.split('\n')[0];
