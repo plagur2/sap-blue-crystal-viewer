@@ -25,6 +25,7 @@ import { HanaDB } from './hana-db.js';
 import { renderSe24TestRunner, renderSe16n } from './runner-ui.js';
 import { renderDebuggerView } from './debugger-ui.js';
 import { renderSe09, renderStms, executeSe09Release, executeStmsImport } from './cts-ui.js';
+import { renderGwClient, executeGatewayRequest } from './gw-client.js';
 import {
   renderSe38,
   renderSe37,
@@ -47,7 +48,7 @@ async function ensureRuntimeLoaded() {
   return RUNTIME;
 }
 
-const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SE09', 'SE10', 'STMS']);
+const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT']);
 const MAX_SESSIONS = 6;
 const RECENT_KEY = 'sap_bc_recent_repos_v1';
 const TOKEN_KEY = 'sap_bc_gh_token_v1';
@@ -94,6 +95,7 @@ function createSession(tcode = 'SE24') {
     se91: { className: '' },
     se09: { lastResult: null },
     stms: { lastResult: null },
+    gw: { serviceIdx: 0, method: 'GET', uri: '', body: '', lastResponse: null },
     history: [],
   };
 }
@@ -230,8 +232,8 @@ function executeCommand(rawInput) {
   let prefix = '', target = cmd;
   if (cmd.startsWith('/N')) { prefix = '/N'; target = cmd.slice(2).trim(); }
   else if (cmd.startsWith('/O')) { prefix = '/O'; target = cmd.slice(2).trim(); }
-  else if (cmd.startsWith('/')) {
-    setStatus('error', `Invalid command "${cmd}". Supported prefixes: /n, /o, /i.`);
+  else if (cmd.startsWith('/') && !VALID_TCODES.has(cmd)) {
+    setStatus('error', `Invalid command "${cmd}". Supported prefixes: /n, /o, /i, /h.`);
     render();
     return;
   }
@@ -929,7 +931,7 @@ function renderSegw() {
   return `<div class="stack">
     <div class="sap-panel sap-panel-pad row-between">
       <div><span class="muted" style="font-weight:700">SEGW PROJECT </span><strong class="mono" style="font-size:15px">${esc(g.project)}</strong><div class="muted">${esc(g.description)}</div></div>
-      <div class="row"><span>MPC_EXT: ${typeLink(g.mpcExt)}</span><span>DPC_EXT: ${typeLink(g.dpcExt)}</span></div>
+      <div class="row"><span>MPC_EXT: ${typeLink(g.mpcExt)}</span><span>DPC_EXT: ${typeLink(g.dpcExt)}</span><button data-exec-cmd="/nGW_CLIENT" class="sap-btn-primary">SAP Gateway Client</button></div>
     </div>
     <div class="grid-2">
       <div class="sap-panel sap-panel-pad stack">
@@ -974,6 +976,7 @@ function renderEasyAccess() {
       <button data-exec-cmd="SM59" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM59 — RFC / HTTP Destinations</strong><div class="muted">Inspect &amp; edit mock HTTP destinations for <code>CL_HTTP_CLIENT</code>.</div></button>
       <button data-exec-cmd="SE09" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE09 / SE10 — Transport Organizer</strong><div class="muted">Browse <code>E070</code>/<code>E071</code> requests &amp; run Release BAdI checks live.</div></button>
       <button data-exec-cmd="STMS" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">STMS — Import Queue Simulator</strong><div class="muted">Promote released transports DEV &#8594; QAS with live Import Guard checks.</div></button>
+      <button data-exec-cmd="/IWFND/GW_CLIENT" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">/IWFND/GW_CLIENT — OData Tester</strong><div class="muted">Execute live GET EntitySet, $metadata &amp; POST Function Imports against DPC_EXT.</div></button>
     </div>
   </div>`;
 }
@@ -1062,6 +1065,7 @@ function render() {
   else if (s.tcode === 'SM59') main.innerHTML = renderSm59({ db: DB });
   else if (s.tcode === 'SE09' || s.tcode === 'SE10') main.innerHTML = renderSe09({ model: MODEL, db: DB, se09State: s.se09 });
   else if (s.tcode === 'STMS') main.innerHTML = renderStms({ model: MODEL, db: DB, stmsState: s.stms });
+  else if (s.tcode === 'GW_CLIENT' || s.tcode === '/IWFND/GW_CLIENT') main.innerHTML = renderGwClient({ model: MODEL, gwState: s.gw });
   else main.innerHTML = renderSegw();
 
   bindDynamicControls();
@@ -1244,6 +1248,26 @@ function bindDynamicControls() {
   if (btnDbgF8) btnDbgF8.onclick = () => { app.debugSession?.continueRun(); render(); };
   const btnDbgStop = document.getElementById('btn-dbg-stop');
   if (btnDbgStop) btnDbgStop.onclick = () => { app.debugSession = null; s.viewMode = 'runner'; setStatus('info', 'Exited ABAP Debugger.'); render(); };
+
+  const gwSvcSel = document.getElementById('gw-service-select');
+  if (gwSvcSel) gwSvcSel.onchange = e => { s.gw.serviceIdx = Number(e.target.value); s.gw.uri = ''; s.gw.lastResponse = null; render(); };
+  const gwMethodSel = document.getElementById('gw-method');
+  if (gwMethodSel) gwMethodSel.onchange = e => { s.gw.method = e.target.value; render(); };
+  const gwForm = document.getElementById('gw-exec-form');
+  if (gwForm) gwForm.onsubmit = async e => {
+    e.preventDefault();
+    const rt = await ensureRuntimeLoaded();
+    s.gw.method = document.getElementById('gw-method')?.value || 'GET';
+    s.gw.uri = document.getElementById('gw-uri')?.value || '';
+    s.gw.body = document.getElementById('gw-body')?.value || '';
+    s.gw.lastResponse = executeGatewayRequest({
+      model: MODEL, db: DB, runtime: rt, serviceIdx: s.gw.serviceIdx,
+      method: s.gw.method, uri: s.gw.uri, bodyJson: s.gw.body,
+    });
+    setStatus(s.gw.lastResponse.status < 400 ? 'success' : 'error',
+      `OData ${s.gw.method} ${s.gw.uri} -> HTTP ${s.gw.lastResponse.status} ${s.gw.lastResponse.reason} (${s.gw.lastResponse.durationMs} ms).`);
+    render();
+  };
 
   const btnSaveEdit = document.getElementById('btn-save-edit');
   if (btnSaveEdit) btnSaveEdit.onclick = () => {
@@ -1457,6 +1481,13 @@ document.addEventListener('click', (e) => {
     });
     setStatus('info', `Selected method ${mname} — Double-click to move to its ABAP code.`);
     renderStatusBar();
+    return;
+  }
+
+  const gwPreset = e.target.closest('[data-gw-preset]');
+  if (gwPreset) {
+    const [m, u] = gwPreset.dataset.gwPreset.split('|');
+    cur().gw.method = m; cur().gw.uri = u; render();
     return;
   }
 

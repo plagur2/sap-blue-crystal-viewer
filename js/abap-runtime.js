@@ -872,6 +872,11 @@ export class AbapRuntime {
         locals[p.name] = this.defaultValueForType(p.typing === 'TYPE REF TO' ? `REF TO ${p.type}` : p.type);
       }
     }
+    if (!params.length) {
+      for (const [k, v] of Object.entries(args)) {
+        if (k !== '__POS_0') locals[k.toUpperCase()] = deepClone(v);
+      }
+    }
 
     const ctx = {
       className,
@@ -913,6 +918,11 @@ export class AbapRuntime {
       if (p.kind === 'EXPORTING') exporting[p.name] = locals[p.name];
       if (p.kind === 'CHANGING') changing[p.name] = locals[p.name];
     }
+    if (!params.length) {
+      for (const [k, v] of Object.entries(locals)) {
+        if (/^(ER_|ET_|ES_|EV_)/.test(k)) exporting[k] = v;
+      }
+    }
 
     this.callDepth--;
     return {
@@ -928,6 +938,10 @@ export class AbapRuntime {
   _tryBuiltinClassMethod(className, methodName, instance, args) {
     const cls = String(className || '').toUpperCase();
     const m = String(methodName || '').toUpperCase();
+
+    if (m === 'COPY_DATA_TO_REF') {
+      return { returning: undefined, exporting: {}, changing: { CR_DATA: deepClone(args.IS_DATA) } };
+    }
 
     // /UI2/CL_JSON
     if (cls === '/UI2/CL_JSON') {
