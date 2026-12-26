@@ -917,6 +917,21 @@ function renderSe11() {
   } else if (d.kind === 'TTYP') {
     html += `<div><strong>Line Type:</strong> ${typeLink(d.rowType)} · <strong>Access:</strong> ${esc(d.accessMode)} · <strong>Keys:</strong> <span class="mono">${d.keys?.length ? d.keys.join(', ') : '(Empty Key)'}</span></div>`;
   } else {
+    const cdsRes = s.cdsPreview?.[d.name];
+    html += `<div class="row-between"><strong>CDS Data Definition: <span class="mono">${esc(d.name)}</span></strong>
+      <button id="btn-cds-preview" data-cds-name="${esc(d.name)}" class="sap-btn-primary">&#9654; Data Preview (F8)</button></div>`;
+    if (cdsRes) {
+      if (cdsRes.error) {
+        html += `<div class="status-error" style="padding:8px;border-radius:3px">${esc(cdsRes.error)}</div>`;
+      } else {
+        html += `<div class="sap-panel sap-panel-pad stack" style="background:var(--gutter-bg)">
+          <div class="row-between"><strong>Live CDS Data Preview</strong><span class="muted mono">${esc(cdsRes.message)}</span></div>
+          <div class="table-wrap"><table class="alv"><thead><tr>${(cdsRes.columns || []).map(c => `<th class="mono">${esc(c)}</th>`).join('')}</tr></thead><tbody>
+            ${(cdsRes.rows || []).map(r => `<tr>${(cdsRes.columns || []).map(c => `<td class="mono">${esc(r[c] ?? '')}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${Math.max(1, (cdsRes.columns || []).length)}" class="muted text-center">0 rows</td></tr>`}
+          </tbody></table></div>
+        </div>`;
+      }
+    }
     html += renderAbapEditor({ code: d.ddl || '', model: MODEL, title: `${d.name} CDS Source`, selectedToken: s.selectedToken, jumpLine: s.jumpLine });
   }
   return html + `</div></div>`;
@@ -1248,6 +1263,22 @@ function bindDynamicControls() {
   if (btnDbgF8) btnDbgF8.onclick = () => { app.debugSession?.continueRun(); render(); };
   const btnDbgStop = document.getElementById('btn-dbg-stop');
   if (btnDbgStop) btnDbgStop.onclick = () => { app.debugSession = null; s.viewMode = 'runner'; setStatus('info', 'Exited ABAP Debugger.'); render(); };
+
+  const btnCdsPrev = document.getElementById('btn-cds-preview');
+  if (btnCdsPrev) btnCdsPrev.onclick = () => {
+    const name = btnCdsPrev.dataset.cdsName;
+    const d = MODEL.ddic[name];
+    if (!d) return;
+    if (!s.cdsPreview) s.cdsPreview = {};
+    try {
+      s.cdsPreview[name] = DB.previewCdsView(d.ddl || '');
+      setStatus('success', `CDS Preview ${name}: ${s.cdsPreview[name].message}`);
+    } catch (err) {
+      s.cdsPreview[name] = { error: err.message };
+      setStatus('error', err.message);
+    }
+    render();
+  };
 
   const gwSvcSel = document.getElementById('gw-service-select');
   if (gwSvcSel) gwSvcSel.onchange = e => { s.gw.serviceIdx = Number(e.target.value); s.gw.uri = ''; s.gw.lastResponse = null; render(); };
