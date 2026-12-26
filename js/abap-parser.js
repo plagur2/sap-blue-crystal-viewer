@@ -618,5 +618,13 @@ export function buildModelFromFileMap(fileMap) {
 
   const ddic = parseDdicFiles(fileMap);
   const segw = discoverSegwServices(oo);
-  return { oo, ddic, segw, fileMap };
+
+  // Auto-discover optional local HANA sandbox seed file from the connected repo
+  let sandboxSeed = null;
+  const seedKey = Object.keys(fileMap).find(p => /(^|\/)(sandbox\/hana-seed\.json|\.sap-sandbox\.json)$/i.test(p));
+  if (seedKey) {
+    try { sandboxSeed = JSON.parse(fileMap[seedKey]); } catch { sandboxSeed = null; }
+  }
+
+  return { oo, ddic, segw, fileMap, sandboxSeed, sandboxSeedPath: seedKey || '' };
 }

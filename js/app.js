@@ -11,13 +11,18 @@ import {
   scanRepository,
 } from './where-used.js';
 import { esc, renderAbapEditor, computeFoldRanges } from './editor.js';
+import { HanaDB } from './hana-db.js';
+import { AbapRuntime } from './abap-runtime.js';
+import { renderSe24TestRunner, renderSe16n } from './runner-ui.js';
 
-const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW']);
+const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N']);
 const MAX_SESSIONS = 6;
 const RECENT_KEY = 'sap_bc_recent_repos_v1';
 const TOKEN_KEY = 'sap_bc_gh_token_v1';
 
-let MODEL = { oo: {}, ddic: {}, segw: [], fileMap: {} };
+let MODEL = { oo: {}, ddic: {}, segw: [], fileMap: {}, sandboxSeed: null };
+let DB = new HanaDB();
+let RUNTIME = new AbapRuntime(MODEL, DB);
 let REPO_META = { owner: 'plagur2', repo: 'abap-ado-transport-sync', branch: 'main', commitSha: '', fileCount: 0 };
 
 function createSession(tcode = 'SE24') {
@@ -47,6 +52,8 @@ function createSession(tcode = 'SE24') {
     segwIdx: 0,
     sidebarFilter: '',
     expandedTree: new Set(),
+    runner: { methodName: '', inputs: {}, activeScenarioId: '', lastResult: null, resultTab: 'output' },
+    se16: { tableName: '', subTab: 'data', filter: '', sqlQuery: '', sqlResult: null, sqlError: '' },
     history: [],
   };
 }
@@ -180,7 +187,7 @@ function executeCommand(rawInput) {
   }
 
   if (!VALID_TCODES.has(target)) {
-    setStatus('error', `Transaction ${target || cmd} does not exist. Available transactions: SE24, SE11, SEGW.`);
+    setStatus('error', `Transaction ${target || cmd} does not exist. Available transactions: SE24, SE11, SEGW, SE16N.`);
     render();
     return;
   }
@@ -423,15 +430,16 @@ function renderSessionBar() {
     app.sessions.map((sess, idx) => {
       const act = idx === app.activeIdx;
       const lbl = sess.tcode === 'SESSION_MANAGER' ? 'Easy Access'
-                : sess.tcode === 'SE24' ? `SE24: ${sess.objectName || '—'}${sess.activeMethod ? '=>' + sess.activeMethod : ''}`
+                : sess.tcode === 'SE24' ? `SE24: ${sess.objectName || '—'}${sess.viewMode === 'runner' ? ' (F8)' : (sess.activeMethod ? '=>' + sess.activeMethod : '')}`
                 : sess.tcode === 'SE11' ? `SE11: ${sess.ddicName || '—'}`
+                : sess.tcode === 'SE16N' ? `SE16N: ${sess.se16?.tableName || 'HANA DB'}`
                 : `SEGW: ${MODEL.segw[sess.segwIdx]?.project || 'Services'}`;
       return `<div class="row" style="gap:0">
         <button data-switch-sess="${idx}" class="${act ? 'sap-btn-primary' : 'sap-btn'} mono" style="padding:2px 8px;font-size:11px">[${idx + 1}] ${esc(lbl)}</button>
         ${app.sessions.length > 1 ? `<button data-close-sess="${idx}" class="sap-btn" style="padding:2px 5px;font-size:11px;margin-left:-1px" title="Close Session (/i)">&times;</button>` : ''}
       </div>`;
     }).join('') +
-    `</div><span class="muted mono" style="font-size:11px">Cmd: <strong>/nSE11</strong> · <strong>/oSE11</strong> · <strong>/nSE24</strong> · <strong>/nSEGW</strong> · <strong>/n</strong> · <strong>/i</strong></span>`;
+    `</div><span class="muted mono" style="font-size:11px">Cmd: <strong>/nSE11</strong> · <strong>/nSE16N</strong> · <strong>/nSE24</strong> · <strong>/nSEGW</strong> · <strong>/o&lt;tx&gt;</strong> · <strong>/n</strong></span>`;
 }
 
 function renderSidebar() {
@@ -506,6 +514,9 @@ function renderBreadcrumbs() {
   } else if (s.tcode === 'SE11' && s.ddicName) {
     parts.push(`<strong class="mono">${s.ddicName}</strong>`);
     parts.push(`<span class="muted">(${MODEL.ddic[s.ddicName]?.kind || ''})</span>`);
+  } else if (s.tcode === 'SE16N') {
+    parts.push(`<strong class="mono">${esc(s.se16?.tableName || 'HANA DB')}</strong>`);
+    parts.push(`<span class="muted">(Local HANA)</span>`);
   } else if (s.tcode === 'SEGW') {
     parts.push(`<strong class="mono">${MODEL.segw[s.segwIdx]?.project || 'Gateway Services'}</strong>`);
   } else {
@@ -605,6 +616,11 @@ function renderSe24() {
   const obj = MODEL.oo[s.objectName];
   if (!obj) return `<div class="sap-panel sap-panel-pad muted">Connect a compatible ABAP GitHub repository to browse classes in SE24.</div>`;
 
+  // Inside SE24 F8 Test Runner
+  if (s.viewMode === 'runner') {
+    return renderSe24TestRunner({ model: MODEL, db: DB, runtime: RUNTIME, session: s, runnerState: s.runner });
+  }
+
   // Inside Method Editor
   if (s.activeMethod) {
     const idx = obj.methods.findIndex(m => m.name === s.activeMethod);
@@ -623,6 +639,7 @@ function renderSe24() {
             <span class="badge">${esc(m.visibility)} · ${esc(m.level)}</span>
           </div>
           <div class="row">
+            ${m.code ? `<button data-run-method="${esc(m.name)}" class="sap-btn-back">&#9654; Test / Run (F8)</button>` : ''}
             <button id="btn-toggle-sig" class="${s.showSignature ? 'sap-btn-primary' : 'sap-btn'}">Signature</button>
             <button data-method-wu="${esc(m.name)}" class="sap-btn">Where-Used</button>
             <button ${prevM ? `data-open-method="${esc(prevM)}"` : 'disabled'} class="sap-btn">&lsaquo; Prev</button>
@@ -669,6 +686,7 @@ function renderSe24() {
           ${obj.localsImp ? `<button data-view-mode="localsImp" class="${s.viewMode === 'localsImp' ? 'sap-btn-primary' : 'sap-btn'}">Local Imps</button>` : ''}
           ${obj.testClasses ? `<button data-view-mode="testClasses" class="${s.viewMode === 'testClasses' ? 'sap-btn-primary' : 'sap-btn'}">Unit Tests</button>` : ''}
           <button data-view-mode="hierarchy" class="${s.viewMode === 'hierarchy' ? 'sap-btn-primary' : 'sap-btn'}">Hierarchy</button>
+          ${obj.kind === 'CLAS' ? `<button data-run-method="" class="sap-btn-back">&#9654; Test (F8)</button>` : ''}
         </div>
       </div>
       <div class="row muted" style="gap:14px">
@@ -760,6 +778,7 @@ function renderSe24() {
             <td class="muted">${esc(b || '—')}</td><td class="mono text-right">${lc || '—'}</td>
             <td><div class="row" style="gap:4px">
               <button class="sap-btn" style="padding:1px 6px;font-size:11px" data-open-method="${esc(m.name)}">Code</button>
+              ${m.code ? `<button class="sap-btn-back" style="padding:1px 6px;font-size:11px" data-run-method="${esc(m.name)}" title="Execute ${esc(m.name)} (F8)">&#9654; Run</button>` : ''}
               <button class="sap-btn" style="padding:1px 6px;font-size:11px" data-method-wu="${esc(m.name)}">WU</button>
             </div></td>
             <td class="muted">${esc(m.description || '—')}</td>
@@ -879,7 +898,8 @@ function renderEasyAccess() {
     <strong style="font-size:15px">SAP Easy Access — Display Workspace</strong>
     <div class="muted">You are at <code>SESSION_MANAGER</code>. Enter <strong>SE24</strong>, <strong>SE11</strong>, or <strong>SEGW</strong> directly in the top-left OK-Code box (no <code>/n</code> needed here). Once inside a transaction, you must use <code>/n&lt;tcode&gt;</code> or <code>/o&lt;tcode&gt;</code>.</div>
     <div class="grid-2">
-      <button data-exec-cmd="SE24" class="sap-btn" style="text-align:left;padding:12px"><strong class="mono" style="color:var(--primary)">SE24 — Class Builder</strong><div class="muted">Browse ${Object.keys(MODEL.oo).length} OO classes/interfaces, signatures, methods, Where-Used &amp; double-click nav.</div></button>
+      <button data-exec-cmd="SE24" class="sap-btn" style="text-align:left;padding:12px"><strong class="mono" style="color:var(--primary)">SE24 — Class Builder &amp; F8 Runner</strong><div class="muted">Browse ${Object.keys(MODEL.oo).length} OO classes/interfaces, Where-Used, double-click nav, and run methods live (F8).</div></button>
+      <button data-exec-cmd="SE16N" class="sap-btn" style="text-align:left;padding:12px"><strong class="mono" style="color:var(--primary)">SE16N — Local HANA DB &amp; SQL Console</strong><div class="muted">Browse &amp; edit ${DB.listTables().length} local HANA tables, run SQL queries, and toggle mock PR approvals.</div></button>
       <button data-exec-cmd="SE11" class="sap-btn" style="text-align:left;padding:12px"><strong class="mono" style="color:var(--primary)">SE11 — ABAP Dictionary</strong><div class="muted">Inspect ${Object.keys(MODEL.ddic).length} DDIC tables, structures, table types, data elements &amp; domains.</div></button>
       <button data-exec-cmd="SEGW" class="sap-btn" style="text-align:left;padding:12px"><strong class="mono" style="color:var(--primary)">SEGW — Gateway Service Builder</strong><div class="muted">Inspect ${MODEL.segw.length} discovered OData service(s) and jump straight into DPC_EXT code.</div></button>
     </div>
@@ -902,6 +922,7 @@ function render() {
   if (s.tcode === 'SESSION_MANAGER') main.innerHTML = renderEasyAccess();
   else if (s.tcode === 'SE24') main.innerHTML = renderSe24();
   else if (s.tcode === 'SE11') main.innerHTML = renderSe11();
+  else if (s.tcode === 'SE16N') main.innerHTML = renderSe16n({ db: DB, session: s, se16State: s.se16 });
   else main.innerHTML = renderSegw();
 
   bindDynamicControls();
@@ -964,6 +985,156 @@ function bindDynamicControls() {
       setTimeout(() => btnCopy.textContent = 'Copy ABAP', 1300);
     }
   };
+
+  // SE24 F8 Runner controls
+  const rMethSel = document.getElementById('runner-method-select');
+  if (rMethSel) rMethSel.onchange = e => {
+    s.runner.methodName = e.target.value;
+    s.runner.inputs = {};
+    s.runner.activeScenarioId = '';
+    s.runner.lastResult = null;
+    render();
+  };
+  const btnRunExec = document.getElementById('btn-runner-exec');
+  if (btnRunExec) btnRunExec.onclick = () => executeCurrentRunnerMethod();
+  const rForm = document.getElementById('runner-input-form');
+  if (rForm) rForm.onsubmit = e => { e.preventDefault(); executeCurrentRunnerMethod(); };
+  const btnLoadSc = document.getElementById('btn-runner-load-scenario');
+  if (btnLoadSc) btnLoadSc.onclick = () => {
+    const scId = document.getElementById('runner-scenario-select')?.value;
+    const sc = (DB.scenarios || []).find(x => x.id === scId);
+    if (!sc) return;
+    s.tcode = 'SE24';
+    s.objectName = sc.className.toUpperCase();
+    s.viewMode = 'runner';
+    s.activeMethod = null;
+    s.runner.methodName = sc.methodName.toUpperCase();
+    s.runner.inputs = JSON.parse(JSON.stringify(sc.inputs || {}));
+    s.runner.activeScenarioId = sc.id;
+    s.runner.resultTab = 'output';
+    executeCurrentRunnerMethod(true);
+  };
+  const btnRunnerReset = document.getElementById('btn-runner-reset-db');
+  if (btnRunnerReset) btnRunnerReset.onclick = () => {
+    DB.resetToSeed();
+    RUNTIME = new AbapRuntime(MODEL, DB);
+    s.runner.lastResult = null;
+    setStatus('success', 'Reset local HANA DB & mock services back to repository seed.');
+    render();
+  };
+
+  // SE16N HANA Data Browser & SQL Console controls
+  const se16Sel = document.getElementById('se16-table-select');
+  if (se16Sel) se16Sel.onchange = e => { s.se16.tableName = e.target.value; s.se16.filter = ''; render(); };
+  const se16Flt = document.getElementById('se16-filter');
+  if (se16Flt) se16Flt.oninput = e => {
+    s.se16.filter = e.target.value;
+    render();
+    const el = document.getElementById('se16-filter');
+    if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+  };
+  const btnSe16Reset = document.getElementById('btn-se16-reset');
+  if (btnSe16Reset) btnSe16Reset.onclick = () => {
+    DB.resetToSeed();
+    RUNTIME = new AbapRuntime(MODEL, DB);
+    s.se16.sqlResult = null; s.se16.sqlError = '';
+    setStatus('success', 'Reset local HANA DB & mock services back to repository seed.');
+    render();
+  };
+  const btnSe16Add = document.getElementById('btn-se16-add-row');
+  if (btnSe16Add) btnSe16Add.onclick = () => {
+    const tab = DB.getTable(s.se16.tableName);
+    const skeleton = {};
+    (tab.columns || []).forEach(c => { skeleton[c] = ''; });
+    const raw = prompt(`Add new row JSON to ${tab.name}:`, JSON.stringify(skeleton, null, 2));
+    if (!raw) return;
+    try {
+      const row = JSON.parse(raw);
+      DB.modify(tab.name, row);
+      setStatus('success', `Saved row to local HANA table ${tab.name}.`);
+      render();
+    } catch (err) {
+      setStatus('error', `Invalid JSON: ${err.message}`);
+      renderStatusBar();
+    }
+  };
+  const sqlForm = document.getElementById('se16-sql-form');
+  if (sqlForm) sqlForm.onsubmit = e => {
+    e.preventDefault();
+    const q = document.getElementById('se16-sql-input')?.value || '';
+    s.se16.sqlQuery = q;
+    s.se16.sqlError = '';
+    try {
+      s.se16.sqlResult = DB.executeSql(q);
+      setStatus('success', s.se16.sqlResult.message);
+    } catch (err) {
+      s.se16.sqlResult = null;
+      s.se16.sqlError = err.message;
+      setStatus('error', err.message);
+    }
+    render();
+  };
+}
+
+function collectRunnerInputsFromDom() {
+  const inputs = {};
+  document.querySelectorAll('#runner-input-form [data-param-input]').forEach(el => {
+    const pname = el.dataset.paramInput;
+    const kind = el.dataset.paramKind;
+    if (kind === 'flag') inputs[pname] = el.checked ? 'X' : '';
+    else if (kind === 'number') inputs[pname] = el.value === '' ? 0 : Number(el.value);
+    else if (kind === 'json') {
+      try { inputs[pname] = JSON.parse(el.value || '{}'); }
+      catch { throw new Error(`Invalid JSON for parameter ${pname}.`); }
+    } else inputs[pname] = el.value;
+  });
+  return inputs;
+}
+
+function openSe24Runner(methodName = '') {
+  const s = cur();
+  if (s.tcode !== 'SE24' || !MODEL.oo[s.objectName] || MODEL.oo[s.objectName].kind !== 'CLAS') {
+    const firstClas = Object.keys(MODEL.oo).sort().find(n => MODEL.oo[n].kind === 'CLAS');
+    if (!firstClas) { setStatus('error', 'No runnable ABAP class found in repository.'); render(); return; }
+    s.tcode = 'SE24';
+    s.objectName = firstClas;
+  }
+  pushHistory();
+  s.viewMode = 'runner';
+  if (methodName) {
+    s.runner.methodName = methodName;
+    s.runner.inputs = {};
+    s.runner.activeScenarioId = '';
+  } else if (s.activeMethod) {
+    s.runner.methodName = s.activeMethod;
+  }
+  s.activeMethod = null;
+  s.runner.lastResult = null;
+  setStatus('info', `Opened SE24 Test Environment (F8) for ${s.objectName} connected to local HANA DB.`);
+  render();
+}
+
+function executeCurrentRunnerMethod(useExistingInputs = false) {
+  const s = cur();
+  try {
+    if (!useExistingInputs) {
+      s.runner.inputs = collectRunnerInputsFromDom();
+    }
+    const res = RUNTIME.executeMethod({
+      className: s.objectName,
+      methodName: s.runner.methodName,
+      inputs: s.runner.inputs,
+    });
+    s.runner.lastResult = res;
+    if (res.ok) {
+      setStatus('success', `Executed ${res.className}=>${res.methodName} in ${res.durationMs} ms (${res.sqlTrace.length} SQL, ${res.httpTrace.length} HTTP, ${res.mutations.length} DB write(s)).`);
+    } else {
+      setStatus('error', `${res.exceptionType || 'Error'}: ${res.error}`);
+    }
+  } catch (err) {
+    setStatus('error', err.message);
+  }
+  render();
 }
 
 /* =====================================================================
@@ -1045,6 +1216,75 @@ document.addEventListener('click', (e) => {
   const sc = e.target.closest('[data-section]'); if (sc) { cur().viewMode = 'section'; cur().sectionName = sc.dataset.section; cur().activeMethod = null; render(); return; }
   const dt = e.target.closest('[data-ddic-tab]'); if (dt) { cur().ddicTab = dt.dataset.ddicTab; render(); return; }
   const sj = e.target.closest('[data-segw-jump]'); if (sj) { const [c, m] = sj.dataset.segwJump.split('|'); applyNavigationResult({ action: 'goto', targetKind: 'METHOD_LINE', objectName: c, methodName: m, line: 1 }); return; }
+
+  // SE24 F8 Runner & SE16N delegates
+  const rm = e.target.closest('[data-run-method]'); if (rm) { e.stopPropagation(); openSe24Runner(rm.dataset.runMethod); return; }
+  const cr = e.target.closest('[data-close-runner]'); if (cr) { cur().viewMode = 'form'; render(); return; }
+  const rt = e.target.closest('[data-runner-rtab]'); if (rt) { cur().runner.resultTab = rt.dataset.runnerRtab; render(); return; }
+  const os16 = e.target.closest('[data-open-se16-table]'); if (os16) {
+    pushHistory();
+    cur().tcode = 'SE16N';
+    cur().se16.tableName = os16.dataset.openSe16Table;
+    cur().se16.subTab = 'data';
+    render();
+    return;
+  }
+  const s16t = e.target.closest('[data-se16-tab]'); if (s16t) { cur().se16.subTab = s16t.dataset.se16Tab; render(); return; }
+  const sqlSample = e.target.closest('[data-sql-sample]'); if (sqlSample) {
+    cur().se16.sqlQuery = sqlSample.dataset.sqlSample;
+    try { cur().se16.sqlResult = DB.executeSql(cur().se16.sqlQuery); cur().se16.sqlError = ''; }
+    catch (err) { cur().se16.sqlError = err.message; cur().se16.sqlResult = null; }
+    render();
+    return;
+  }
+  const se16Edit = e.target.closest('[data-se16-edit]'); if (se16Edit) {
+    const tab = DB.getTable(cur().se16.tableName);
+    const idx = Number(se16Edit.dataset.se16Edit);
+    const existing = tab.rows[idx];
+    if (!existing) return;
+    const raw = prompt(`Edit row ${idx + 1} in ${tab.name}:`, JSON.stringify(existing, null, 2));
+    if (!raw) return;
+    try {
+      tab.rows[idx] = JSON.parse(raw);
+      DB.persist();
+      setStatus('success', `Updated row ${idx + 1} in ${tab.name}.`);
+      render();
+    } catch (err) { setStatus('error', `Invalid JSON: ${err.message}`); renderStatusBar(); }
+    return;
+  }
+  const se16Del = e.target.closest('[data-se16-del]'); if (se16Del) {
+    const tab = DB.getTable(cur().se16.tableName);
+    const idx = Number(se16Del.dataset.se16Del);
+    if (tab.rows[idx] && confirm(`Delete row ${idx + 1} from ${tab.name}?`)) {
+      tab.rows.splice(idx, 1);
+      DB.persist();
+      setStatus('success', `Deleted row from ${tab.name}.`);
+      render();
+    }
+    return;
+  }
+  const mockPrAct = e.target.closest('[data-mock-pr-action]'); if (mockPrAct) {
+    const [act, prIdStr] = mockPrAct.dataset.mockPrAction.split('|');
+    const pr = (DB.mockHttp?.pullRequests || []).find(p => Number(p.pullRequestId) === Number(prIdStr));
+    if (pr) {
+      if (act === 'approve') {
+        pr.reviewers = [{ id: 'rev-01', displayName: 'Maya Cohen (Tech Lead)', vote: 10, isRequired: true }];
+        setStatus('success', `Simulated Approval (+10) on PR #${pr.pullRequestId}. Re-run PR Guard in SE24 (F8)!`);
+      } else if (act === 'reject') {
+        pr.reviewers = [{ id: 'rev-01', displayName: 'Maya Cohen (Tech Lead)', vote: -10, isRequired: true }];
+        setStatus('info', `Simulated Rejection (-10) on PR #${pr.pullRequestId}.`);
+      } else if (act === 'complete') {
+        pr.status = 'completed';
+        if (!(pr.reviewers || []).some(r => r.vote >= 10)) {
+          pr.reviewers = [{ id: 'rev-01', displayName: 'Maya Cohen (Tech Lead)', vote: 10, isRequired: true }];
+        }
+        setStatus('success', `Marked PR #${pr.pullRequestId} as completed/merged. Ready for STMS promotion!`);
+      }
+      DB.persist();
+      render();
+    }
+    return;
+  }
 });
 
 // DOUBLE-CLICK: Method -> Code | Usage -> Go to Definition | Definition -> Where-Used!
@@ -1120,8 +1360,14 @@ document.addEventListener('dblclick', (e) => {
   }
 });
 
-// Keyboard shortcuts (F3 Back, Ctrl+F Find, Ctrl+Shift+F Repo Search, Ctrl+Shift+F3 Where-Used, Ctrl+G Go to Line)
+// Keyboard shortcuts (F3 Back, F8 Run, Ctrl+F Find, Ctrl+Shift+F Repo Search, Ctrl+Shift+F3 Where-Used, Ctrl+G Go to Line)
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'F8') {
+    e.preventDefault();
+    if (cur().tcode === 'SE24' && cur().viewMode === 'runner') executeCurrentRunnerMethod();
+    else openSe24Runner();
+    return;
+  }
   if (e.key === 'F3' && e.ctrlKey && e.shiftKey) { e.preventDefault(); triggerToolbarWhereUsed(); return; }
   if (e.key === 'F3' && !e.ctrlKey && !e.shiftKey) {
     e.preventDefault();
@@ -1165,6 +1411,11 @@ document.getElementById('btn-where-used').onclick = triggerToolbarWhereUsed;
 document.getElementById('btn-hierarchy').onclick = () => {
   if (cur().tcode === 'SE24' && cur().objectName) { cur().viewMode = 'hierarchy'; cur().activeMethod = null; render(); }
 };
+document.getElementById('btn-run-f8').onclick = () => {
+  if (cur().tcode === 'SE24' && cur().viewMode === 'runner') executeCurrentRunnerMethod();
+  else openSe24Runner();
+};
+document.getElementById('btn-se16n').onclick = () => executeCommand(cur().tcode === 'SESSION_MANAGER' ? 'SE16N' : '/nSE16N');
 document.getElementById('btn-close-dock').onclick = () => { app.dock.open = false; renderDock(); };
 document.getElementById('btn-theme').onclick = () => document.documentElement.classList.toggle('dark');
 document.getElementById('sidebar-filter').oninput = e => { cur().sidebarFilter = e.target.value; renderSidebar(); };
@@ -1249,6 +1500,12 @@ async function connectRepository({ owner, repo, branch, token = '', initialNav =
     });
     MODEL = model;
     REPO_META = meta;
+    DB = new HanaDB({
+      model: MODEL,
+      seed: MODEL.sandboxSeed,
+      storageKey: `sap_bc_hana_db_v1::${owner}/${repo}@${branch}`,
+    });
+    RUNTIME = new AbapRuntime(MODEL, DB);
     saveRecentRepo(owner, repo, branch);
 
     // Update shareable URL query params
@@ -1266,7 +1523,10 @@ async function connectRepository({ owner, repo, branch, token = '', initialNav =
     if (initialNav?.obj && MODEL.oo[initialNav.obj]) cur().objectName = initialNav.obj;
     if (initialNav?.method) cur().activeMethod = initialNav.method;
 
-    setStatus('success', `Connected live: ${Object.keys(MODEL.oo).length} OO objects, ${Object.keys(MODEL.ddic).length} SE11 DDIC objects, ${MODEL.segw.length} SEGW service(s).`);
+    const seedNote = MODEL.sandboxSeed
+      ? `, HANA seed loaded (${DB.listTables().length} tables, ${DB.scenarios.length} scenarios)`
+      : `, local HANA ready (${DB.listTables().length} DDIC tables)`;
+    setStatus('success', `Connected live: ${Object.keys(MODEL.oo).length} OO objects, ${Object.keys(MODEL.ddic).length} SE11 DDIC objects, ${MODEL.segw.length} SEGW service(s)${seedNote}.`);
     render();
   } catch (err) {
     badge.innerHTML = `<span style="color:var(--error)">&#9679;</span> Disconnected`;

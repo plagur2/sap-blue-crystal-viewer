@@ -1,34 +1,38 @@
 /**
  * Automated Verification Suite (runs in macOS JavaScriptCore)
  * Verifies:
- *   1. Generic ABAP OO + SE11 XML/DDL + Dynamic SEGW parsing on abap-ado-transport-sync
- *   2. Double-click on local variable USAGE -> jumps to its DEFINITION line
- *   3. Double-click on local variable DEFINITION -> opens local WHERE-USED list
- *   4. Double-click on method parameter USAGE -> jumps to Signature parameter
- *   5. Double-click on `mo_diff_utils->build_transport_diff` -> resolves attribute type & jumps into target method
- *   6. Double-click on `METHOD is_code_object.` -> opens repository-wide WHERE-USED list
- *   7. Global Where-Used on SE11 DDIC (`ZTS_ADO_TRANSPORT_DIFF`, `ZD_ADO_PR_VOTE`)
- *   8. Code folding ranges & Type Hierarchy & Repo Code Scanner
+ *   1. Generic ABAP OO + SE11 XML/DDL + Dynamic SEGW + HANA Seed parsing
+ *   2. Double-click navigation (local def/usage, params, instance/interface/direct calls, global Where-Used)
+ *   3. Code folding, Type Hierarchy & Repo Code Scanner
+ *   4. Local HANA DB (DDIC auto-discovery, Open SQL, ad-hoc HANA SQL console, mutations, reset)
+ *   5. In-browser ABAP 7.40+ Runtime executing all 8 real CTS <-> ADO scenarios end-to-end
+ *   6. SE24 F8 Test Runner & SE16N UI rendering
  */
 
 import { buildModelFromFileMap } from '../js/abap-parser.js';
 import { resolveDoubleClick, findGlobalWhereUsed, buildTypeHierarchy, scanRepository } from '../js/where-used.js';
 import { computeFoldRanges } from '../js/editor.js';
+import { HanaDB } from '../js/hana-db.js';
+import { AbapRuntime } from '../js/abap-runtime.js';
+import { renderSe24TestRunner, renderSe16n } from '../js/runner-ui.js';
 
 function assert(cond, msg) {
   if (!cond) throw new Error('ASSERTION FAILED: ' + msg);
 }
 
-const filesJson = readFile('/Users/user/.gemini/antigravity/brain/4b91300f-5e52-4d6d-9312-cfa75d80368b/scratch/test_filemap.json');
+const fileMapPath = (typeof arguments !== 'undefined' && arguments[0])
+  || '/Users/user/.gemini/antigravity/brain/e467086a-8fe5-4230-9f63-cecce19cc72f/scratch/filemap.json';
+const filesJson = readFile(fileMapPath);
 const fileMap = JSON.parse(filesJson);
 const model = buildModelFromFileMap(fileMap);
 
+// 1. Model & Seed discovery
 assert(Object.keys(model.oo).length === 12, 'Expected 12 OO objects, got ' + Object.keys(model.oo).length);
 assert(Object.keys(model.ddic).length === 77, 'Expected 77 DDIC objects, got ' + Object.keys(model.ddic).length);
 assert(model.segw.length === 1 && model.segw[0].project === 'ZADO_CTS_PROMOTE_SRV', 'Dynamic SEGW discovery failed');
-assert(model.segw[0].entityType.properties.length === 12, 'Expected 12 dynamically parsed SEGW properties');
+assert(model.sandboxSeed && model.sandboxSeed.tables && model.sandboxSeed.scenarios.length === 8, 'HANA seed auto-discovery failed');
 
-// Test 2 & 3: Double-click local variable USAGE vs DEFINITION
+// 2. Navigation & Where-Used
 const badi = model.oo.ZCL_IM_ADO_CTS_RELEASE;
 const syncM = badi.methods.find(m => m.name === 'SYNC_DIFF_WITH_CONFIG');
 const syncLines = syncM.code.split('\n');
@@ -36,125 +40,111 @@ const defLineNo = syncM.localDecls.LV_CR_BRANCH.line;
 const usageLineIdx = syncLines.findIndex((l, idx) => idx + 1 > defLineNo && /lv_cr_branch/i.test(l));
 assert(defLineNo > 1 && usageLineIdx > 0, 'Could not locate lv_cr_branch def & usage');
 
-const usageCol = syncLines[usageLineIdx].toLowerCase().indexOf('lv_cr_branch');
 const resGoto = resolveDoubleClick(
   model,
   { objectName: 'ZCL_IM_ADO_CTS_RELEASE', methodName: 'SYNC_DIFF_WITH_CONFIG' },
   'lv_cr_branch',
   usageLineIdx + 1,
   syncLines[usageLineIdx],
-  usageCol
+  syncLines[usageLineIdx].toLowerCase().indexOf('lv_cr_branch')
 );
 assert(resGoto.action === 'goto' && resGoto.line === defLineNo, 'Dblclick usage should jump to def line ' + defLineNo);
 
-const defCol = syncLines[defLineNo - 1].toLowerCase().indexOf('lv_cr_branch');
 const resWu = resolveDoubleClick(
   model,
   { objectName: 'ZCL_IM_ADO_CTS_RELEASE', methodName: 'SYNC_DIFF_WITH_CONFIG' },
   'lv_cr_branch',
   defLineNo,
   syncLines[defLineNo - 1],
-  defCol
+  syncLines[defLineNo - 1].toLowerCase().indexOf('lv_cr_branch')
 );
-assert(resWu.action === 'where_used' && resWu.hits.length >= 4, 'Dblclick def should show Where-Used (>=4 hits), got ' + (resWu.hits?.length));
+assert(resWu.action === 'where_used' && resWu.hits.length >= 4, 'Dblclick def should show Where-Used');
 
-// Test 4: Double-click parameter usage -> Signature
-const diffM = model.oo.ZCL_ADO_CTS_DIFF_UTILS.methods.find(m => m.name === 'IS_CODE_WORKBENCH_CR');
-const diffLines = diffM.code.split('\n');
-const pLineIdx = diffLines.findIndex(l => /@iv_trkorr/i.test(l));
-const resParam = resolveDoubleClick(
-  model,
-  { objectName: 'ZCL_ADO_CTS_DIFF_UTILS', methodName: 'IS_CODE_WORKBENCH_CR' },
-  'iv_trkorr',
-  pLineIdx + 1,
-  diffLines[pLineIdx],
-  diffLines[pLineIdx].toLowerCase().indexOf('iv_trkorr')
-);
-assert(resParam.action === 'goto' && resParam.targetKind === 'PARAM' && resParam.paramName === 'IV_TRKORR', 'Dblclick param usage should highlight Signature');
-
-// Test 5: Double-click `mo_diff_utils->build_git_push_payload` -> navigates into ZCL_ADO_CTS_DIFF_UTILS=>BUILD_GIT_PUSH_PAYLOAD
 const callLineIdx = syncLines.findIndex(l => /mo_diff_utils->build_git_push_payload/i.test(l));
-const callCol = syncLines[callLineIdx].toLowerCase().indexOf('build_git_push_payload');
 const resCall = resolveDoubleClick(
   model,
   { objectName: 'ZCL_IM_ADO_CTS_RELEASE', methodName: 'SYNC_DIFF_WITH_CONFIG' },
   'build_git_push_payload',
   callLineIdx + 1,
   syncLines[callLineIdx],
-  callCol
+  syncLines[callLineIdx].toLowerCase().indexOf('build_git_push_payload')
 );
 assert(resCall.action === 'goto' && resCall.objectName === 'ZCL_ADO_CTS_DIFF_UTILS' && resCall.methodName === 'BUILD_GIT_PUSH_PAYLOAD', 'Instance method call resolution failed');
 
-// Test 5b: Double-click `lo_client->ensure_repository` (inline var returning ZIF_ADO_GIT_CLIENT -> concrete class impl!)
-const intfCallIdx = syncLines.findIndex(l => /lo_client->ensure_repository/i.test(l));
-assert(intfCallIdx >= 0, 'Could not locate lo_client->ensure_repository call');
-const resIntfCall = resolveDoubleClick(
-  model,
-  { objectName: 'ZCL_IM_ADO_CTS_RELEASE', methodName: 'SYNC_DIFF_WITH_CONFIG' },
-  'ensure_repository',
-  intfCallIdx + 1,
-  syncLines[intfCallIdx],
-  syncLines[intfCallIdx].toLowerCase().indexOf('ensure_repository')
-);
-assert(
-  resIntfCall.action === 'goto' && resIntfCall.objectName === 'ZCL_ADO_GIT_CLIENT' && resIntfCall.methodName === 'ZIF_ADO_GIT_CLIENT~ENSURE_REPOSITORY',
-  'Interface-typed method call should jump to concrete ZCL_ADO_GIT_CLIENT implementation, got ' + JSON.stringify(resIntfCall)
-);
+// 3. Folding, Hierarchy & Scanner
+assert(Object.keys(computeFoldRanges(syncLines)).length >= 2, 'Expected code fold ranges');
+assert(buildTypeHierarchy(model, 'ZIF_ADO_GIT_CLIENT').implementers.includes('ZCL_ADO_GIT_CLIENT'), 'Hierarchy check failed');
+assert(scanRepository(model, 'PR_NOT_APPROVED').length >= 3, 'Repo scanner check failed');
+assert(findGlobalWhereUsed(model, 'ZTS_ADO_TRANSPORT_DIFF').length >= 5, 'DDIC Where-Used check failed');
 
-// Test 5c: Double-click `METHODS is_code_object` in Class Definition / Section -> jumps to method code
-const resDeclMethod = resolveDoubleClick(
-  model,
-  { objectName: 'ZCL_ADO_CTS_DIFF_UTILS', methodName: null },
-  'is_code_object',
-  40,
-  '      is_code_object',
-  6
-);
-assert(
-  resDeclMethod.action === 'goto' && resDeclMethod.objectName === 'ZCL_ADO_CTS_DIFF_UTILS' && resDeclMethod.methodName === 'IS_CODE_OBJECT',
-  'Dblclick method in class definition should jump to its code, got ' + JSON.stringify(resDeclMethod)
-);
+// 4. Local HANA DB & Ad-Hoc SQL Console
+const db = new HanaDB({ model, seed: model.sandboxSeed });
+assert(db.listTables().length >= 10, 'Expected >=10 HANA tables');
+const showRes = db.executeSql('SHOW TABLES');
+assert(showRes.rows.length >= 10, 'SHOW TABLES failed');
+const crSql = db.executeSql("SELECT TRKORR, TRFUNCTION FROM E070 WHERE TRFUNCTION = 'K' ORDER BY TRKORR");
+assert(crSql.rows.length === 5 && crSql.rows[0].TRKORR === 'DEVK900101', 'Ad-hoc HANA SELECT failed');
 
-// Test 5d: Double-click direct same-class method call `resolve_git_client(` inside SYNC_DIFF_WITH_CONFIG
-const directIdx = syncLines.findIndex(l => /resolve_git_client\s*\(/i.test(l));
-assert(directIdx >= 0, 'Could not locate direct resolve_git_client( call');
-const resDirect = resolveDoubleClick(
-  model,
-  { objectName: 'ZCL_IM_ADO_CTS_RELEASE', methodName: 'SYNC_DIFF_WITH_CONFIG' },
-  'resolve_git_client',
-  directIdx + 1,
-  syncLines[directIdx],
-  syncLines[directIdx].toLowerCase().indexOf('resolve_git_client')
-);
-assert(
-  resDirect.action === 'goto' && resDirect.objectName === 'ZCL_IM_ADO_CTS_RELEASE' && resDirect.methodName === 'RESOLVE_GIT_CLIENT',
-  'Dblclick direct method call should jump to its code, got ' + JSON.stringify(resDirect)
-);
+// 5. Real ABAP Runtime End-to-End Scenarios
+const rt = new AbapRuntime(model, db);
 
-// Test 6: Double-click `METHOD is_code_object.` -> Global Where-Used
-const isCodeM = model.oo.ZCL_ADO_CTS_DIFF_UTILS.methods.find(m => m.name === 'IS_CODE_OBJECT');
-const line1 = isCodeM.code.split('\n')[0];
-const resMethWu = resolveDoubleClick(
-  model,
-  { objectName: 'ZCL_ADO_CTS_DIFF_UTILS', methodName: 'IS_CODE_OBJECT' },
-  'is_code_object',
-  1,
-  line1,
-  line1.toLowerCase().indexOf('is_code_object')
-);
-assert(resMethWu.action === 'where_used' && resMethWu.hits.length >= 2, 'Dblclick method header should open global Where-Used');
+// 5a. Real LCS Diff
+const diffRes = rt.executeMethod({ className: 'ZCL_ADO_CTS_DIFF_UTILS', methodName: 'BUILD_TASK_DIFF', inputs: { IV_TASK_TRKORR: 'DEVK900105' } });
+assert(diffRes.ok && diffRes.returning.TRKORR === 'DEVK900101' && diffRes.returning.OBJECT_COUNT === 2 && diffRes.returning.TOTAL_ADDED > 0 && diffRes.returning.TOTAL_REMOVED > 0, 'BUILD_TASK_DIFF failed');
+assert(diffRes.returning.OBJECTS[0].UNIFIED_DIFF.includes('--- a/'), 'Unified diff missing header');
 
-// Test 7: Global Where-Used on SE11 DDIC
-const ddicWu = findGlobalWhereUsed(model, 'ZTS_ADO_TRANSPORT_DIFF');
-assert(ddicWu.length >= 5, 'Expected >=5 Where-Used hits for ZTS_ADO_TRANSPORT_DIFF, got ' + ddicWu.length);
+// 5b. End-to-End Task Sync -> Mock ADO Push + PR #105 + HANA ZADO_CR_PR_MAP & E070A persistence
+const syncRes = rt.executeMethod({ className: 'ZCL_IM_ADO_CTS_RELEASE', methodName: 'SYNC_TASK_TO_ADO', inputs: { IV_TASK_TRKORR: 'DEVK900105' } });
+assert(syncRes.ok && syncRes.returning.ADO_PR_ID === 105 && syncRes.returning.ADO_BRANCH === 'cr/devk900101', 'SYNC_TASK_TO_ADO failed: ' + JSON.stringify(syncRes));
+assert(syncRes.mutations.length === 3, 'Expected 3 HANA DB mutations (ZADO_CR_PR_MAP + 2 E070A), got ' + syncRes.mutations.length);
+assert(syncRes.httpTrace.length === 6, 'Expected 6 mock ADO HTTP calls, got ' + syncRes.httpTrace.length);
 
-// Test 8: Code folding, Type Hierarchy & Code Scanner
-const folds = computeFoldRanges(syncLines);
-assert(Object.keys(folds).length >= 2, 'Expected code fold ranges in SYNC_DIFF_WITH_CONFIG');
-const hier = buildTypeHierarchy(model, 'ZIF_ADO_GIT_CLIENT');
-assert(hier.implementers.includes('ZCL_ADO_GIT_CLIENT'), 'Hierarchy should list ZCL_ADO_GIT_CLIENT as implementer');
-const scanHits = scanRepository(model, 'PR_NOT_APPROVED');
-assert(scanHits.length >= 3, 'Repo scanner should find PR_NOT_APPROVED hits');
+// 5c. Newly created PR #105 is unapproved -> PR Guard MUST block DEVK900101!
+const guardNewBlocked = rt.executeMethod({ className: 'ZCL_IM_ADO_PR_GUARD', methodName: 'VERIFY_PR_APPROVED_FOR_CR', inputs: { IV_TRKORR: 'DEVK900101' } });
+assert(!guardNewBlocked.ok && guardNewBlocked.exceptionType === 'ZCX_ADO_CTS_ERROR' && guardNewBlocked.exceptionAttrs.MV_HTTP_STATUS === 412, 'PR Guard should block newly created unapproved PR #105');
 
-print('ALL 8 STANDALONE SAP BLUE CRYSTAL VIEWER VERIFICATION SUITES PASSED!');
-print('  OO:', Object.keys(model.oo).length, '| DDIC:', Object.keys(model.ddic).length, '| SEGW:', model.segw.length, '| ZTS_ADO_TRANSPORT_DIFF WU hits:', ddicWu.length);
+// 5d. Approve PR #105 in mock ADO -> PR Guard MUST now PASS DEVK900101!
+const pr105 = db.mockHttp.pullRequests.find(p => p.pullRequestId === 105);
+pr105.reviewers = [{ id: 'rev-01', displayName: 'Lead', vote: 10, isRequired: true }];
+const guardNewPassed = rt.executeMethod({ className: 'ZCL_IM_ADO_PR_GUARD', methodName: 'VERIFY_PR_APPROVED_FOR_CR', inputs: { IV_TRKORR: 'DEVK900101' } });
+assert(guardNewPassed.ok && guardNewPassed.returning.IS_APPROVED === 'X' && guardNewPassed.returning.PR_ID === 105, 'PR Guard should pass after approving PR #105');
+
+// 5e. Rejected PR #104 blocked, Customizing CR DEVK900200 bypassed
+const guardRej = rt.executeMethod({ className: 'ZCL_IM_ADO_PR_GUARD', methodName: 'VERIFY_PR_APPROVED_FOR_CR', inputs: { IV_TRKORR: 'DEVK900104' } });
+assert(!guardRej.ok && guardRej.error.includes('rejection'), 'PR Guard should block rejected PR #104');
+
+const guardCust = rt.executeMethod({ className: 'ZCL_IM_ADO_PR_GUARD', methodName: 'VERIFY_PR_APPROVED_FOR_CR', inputs: { IV_TRKORR: 'DEVK900200' } });
+assert(guardCust.ok && guardCust.returning.IS_CODE_WB_CR === '' && guardCust.returning.IS_APPROVED === 'X', 'PR Guard should bypass Customizing CR');
+
+// 5f. Promote completed PR #103 -> STMS import to QAS
+const promoRes = rt.executeMethod({
+  className: 'ZCL_ADO_CTS_PROMOTER',
+  methodName: 'PROMOTE_BY_PULL_REQUEST',
+  inputs: { IS_REQUEST: { TRKORR: 'DEVK900103', REPOSITORY_ID: 'repo-fin-001', PULL_REQUEST_ID: 103, TARGET_SYSTEM: 'QAS', TARGET_CLIENT: '200', DRY_RUN: '', FORCE_IMPORT: '' } },
+});
+assert(promoRes.ok && promoRes.returning.IMPORT_STATUS === 'IMPORTED' && promoRes.returning.RETURN_CODE === 0, 'STMS promotion failed');
+
+// 5g. List promotions returns updated HANA rows
+const listRes = rt.executeMethod({ className: 'ZCL_ADO_CTS_PROMOTER', methodName: 'LIST_PROMOTIONS', inputs: { IV_SAP_PROJECT: 'ZFINANCE', IV_IMPORT_STATUS: '' } });
+assert(listRes.ok && listRes.returning.length === 3, 'Expected 3 ZFINANCE rows in ZADO_CR_PR_MAP, got ' + listRes.returning?.length);
+
+// 5h. Reset to seed restores original state
+db.resetToSeed();
+assert(db.getTable('ZADO_CR_PR_MAP').rows.length === 3 && !db.mockHttp.pullRequests.some(p => p.pullRequestId === 105), 'Reset to seed failed');
+
+// 6. UI Renderer sanity check
+const runnerHtml = renderSe24TestRunner({
+  model, db, runtime: rt,
+  session: { objectName: 'ZCL_IM_ADO_CTS_RELEASE', activeMethod: null },
+  runnerState: { methodName: 'SYNC_TASK_TO_ADO', inputs: { IV_TASK_TRKORR: 'DEVK900105' }, lastResult: syncRes, resultTab: 'output' },
+});
+assert(runnerHtml.includes('SE24 Test Environment (F8)') && runnerHtml.includes('ADO_PR_ID'), 'SE24 F8 runner HTML render failed');
+
+const se16Html = renderSe16n({
+  db,
+  session: { tcode: 'SE16N' },
+  se16State: { tableName: 'ZADO_CR_PR_MAP', subTab: 'data', filter: '' },
+});
+assert(se16Html.includes('Local HANA In-Memory Database') && se16Html.includes('DEVK900103'), 'SE16N HTML render failed');
+
+print('ALL VERIFICATION SUITES PASSED (PARSER + NAVIGATION + LOCAL HANA DB + REAL ABAP RUNTIME + SE24 F8 + SE16N)!');

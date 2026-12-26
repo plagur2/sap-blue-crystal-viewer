@@ -1,0 +1,2386 @@
+/**
+ * Generic In-Browser ABAP 7.40+ Runtime Interpreter.
+ * Executes real ABAP OO methods from MODEL.oo against a local HanaDB instance,
+ * with built-in adapters for Open SQL, /UI2/CL_JSON, CL_HTTP_CLIENT, READ REPORT,
+ * CL_OO_CLASSNAME_SERVICE, and standard SAP Function Modules (SVRS, BAL, TMS, DDIF).
+ */
+import { splitAbapStatements } from './abap-parser.js';
+import { matchRange, normalizeRowKeys } from './hana-db.js';
+
+const MAX_STEPS = 80000;
+const MAX_CALL_DEPTH = 40;
+
+class FlowSignal {
+  constructor(kind, payload = null) {
+    this.kind = kind; // RETURN | EXIT | CONTINUE | EXCEPTION | MESSAGE_CANCEL
+    this.payload = payload;
+  }
+}
+
+function nowMs() {
+  return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+}
+
+function deepClone(v) {
+  if (v === null || v === undefined || typeof v !== 'object') return v;
+  if (v.__abapObj) return v; // keep object references
+  if (Array.isArray(v)) return v.map(deepClone);
+  const out = {};
+  for (const [k, val] of Object.entries(v)) out[k] = deepClone(val);
+  return out;
+}
+
+function isInitial(val) {
+  if (val === null || val === undefined) return true;
+  if (typeof val === 'string') return val.trim() === '';
+  if (typeof val === 'number') return val === 0;
+  if (typeof val === 'boolean') return val === false;
+  if (Array.isArray(val)) return val.length === 0;
+  if (typeof val === 'object') {
+    if (val.__abapObj) return false;
+    return Object.values(val).every(isInitial);
+  }
+  return false;
+}
+
+function toAbapBool(cond) {
+  return cond ? 'X' : '';
+}
+
+function toCamelCase(snake) {
+  return String(snake || '').toLowerCase().replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
+}
+
+function toSnakeUpper(camel) {
+  return String(camel || '')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/[-\s]+/g, '_')
+    .toUpperCase();
+}
+
+function serializeAbapToJson(val, { camelCase = true, compress = true } = {}) {
+  const transform = (v) => {
+    if (v === null || v === undefined) return '';
+    if (Array.isArray(v)) return v.map(transform);
+    if (typeof v === 'object' && !v.__abapObj) {
+      const out = {};
+      for (const [k, fv] of Object.entries(v)) {
+        if (compress && isInitial(fv)) continue;
+        const key = camelCase ? toCamelCase(k) : k.toLowerCase();
+        out[key] = transform(fv);
+      }
+      return out;
+    }
+    return v;
+  };
+  return JSON.stringify(transform(val));
+}
+
+function deserializeJsonToAbap(jsonVal, targetTemplate) {
+  if (jsonVal === null || jsonVal === undefined) return targetTemplate;
+  if (Array.isArray(jsonVal)) {
+    return jsonVal.map(item => deserializeJsonToAbap(item, {}));
+  }
+  if (typeof jsonVal === 'object') {
+    const out = (targetTemplate && typeof targetTemplate === 'object' && !Array.isArray(targetTemplate))
+      ? { ...targetTemplate }
+      : {};
+    for (const [k, v] of Object.entries(jsonVal)) {
+      const abapKey = toSnakeUpper(k);
+      if (typeof v === 'boolean') out[abapKey] = v ? 'X' : '';
+      else out[abapKey] = deserializeJsonToAbap(v, out[abapKey]);
+    }
+    return out;
+  }
+  if (typeof jsonVal === 'boolean') return jsonVal ? 'X' : '';
+  return jsonVal;
+}
+
+/* =====================================================================
+   TOP-LEVEL TOKENIZER & SPLITTER HELPERS (RESPECTS STRINGS & PARENS)
+   ===================================================================== */
+function splitTopLevel(str, delimiterChar = ',', { keepEmpty = false } = {}) {
+  const parts = [];
+  let cur = '', depth = 0, sq = false, pipe = false, pipeBrace = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === "'" && !pipe) { sq = !sq; cur += ch; continue; }
+    if (ch === '|' && !sq && (i === 0 || str[i - 1] !== '\\')) {
+      if (!pipe) { pipe = true; pipeBrace = 0; }
+      else if (pipeBrace === 0) { pipe = false; }
+      cur += ch; continue;
+    }
+    if (pipe) {
+      if (ch === '{' && str[i - 1] !== '\\') pipeBrace++;
+      else if (ch === '}' && str[i - 1] !== '\\' && pipeBrace > 0) pipeBrace--;
+      cur += ch; continue;
+    }
+    if (!sq) {
+      if (ch === '(' || ch === '[') depth++;
+      else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+      else if (depth === 0 && ch === delimiterChar) {
+        if (keepEmpty || cur.trim()) parts.push(cur.trim());
+        cur = '';
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  if (keepEmpty || cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+function findMatchingParen(str, openIdx, openCh = '(', closeCh = ')') {
+  let depth = 0, sq = false, pipe = false, pipeBrace = 0;
+  for (let i = openIdx; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === "'" && !pipe) { sq = !sq; continue; }
+    if (ch === '|' && !sq && (i === 0 || str[i - 1] !== '\\')) {
+      if (!pipe) { pipe = true; pipeBrace = 0; }
+      else if (pipeBrace === 0) { pipe = false; }
+      continue;
+    }
+    if (pipe) {
+      if (ch === '{' && str[i - 1] !== '\\') pipeBrace++;
+      else if (ch === '}' && str[i - 1] !== '\\' && pipeBrace > 0) pipeBrace--;
+      continue;
+    }
+    if (!sq) {
+      if (ch === openCh) depth++;
+      else if (ch === closeCh) {
+        depth--;
+        if (depth === 0) return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function splitByKeywordTopLevel(str, kwRegex) {
+  // Finds all top-level matches of kwRegex outside quotes/templates/parens
+  const matches = [];
+  let depth = 0, sq = false, pipe = false, pipeBrace = 0;
+  const rx = new RegExp(kwRegex.source, 'gi');
+  let i = 0;
+  while (i < str.length) {
+    const ch = str[i];
+    if (ch === "'" && !pipe) { sq = !sq; i++; continue; }
+    if (ch === '|' && !sq && (i === 0 || str[i - 1] !== '\\')) {
+      if (!pipe) { pipe = true; pipeBrace = 0; }
+      else if (pipeBrace === 0) { pipe = false; }
+      i++; continue;
+    }
+    if (pipe) {
+      if (ch === '{' && str[i - 1] !== '\\') pipeBrace++;
+      else if (ch === '}' && str[i - 1] !== '\\' && pipeBrace > 0) pipeBrace--;
+      i++; continue;
+    }
+    if (!sq) {
+      if (ch === '(' || ch === '[') { depth++; i++; continue; }
+      if (ch === ')' || ch === ']') { depth = Math.max(0, depth - 1); i++; continue; }
+      if (depth === 0) {
+        rx.lastIndex = i;
+        const m = rx.exec(str);
+        if (m && m.index === i) {
+          const prev = i > 0 ? str[i - 1] : ' ';
+          const next = i + m[0].length < str.length ? str[i + m[0].length] : ' ';
+          if (!/[a-zA-Z0-9_-]/.test(prev) && !/[a-zA-Z0-9_-]/.test(next)) {
+            matches.push({ index: i, length: m[0].length, text: m[0] });
+            i += m[0].length;
+            continue;
+          }
+        }
+      }
+    }
+    i++;
+  }
+  return matches;
+}
+
+function expandChainedStatement(stmtObj) {
+  const s = stmtObj.stmt.replace(/\.$/, '').trim();
+  const m = s.match(/^(DATA|CLEAR|CONSTANTS|CONDENSE)\s*:\s*([\s\S]+)$/i);
+  if (!m) return [{ ...stmtObj, stmt: s }];
+  const kw = m[1].toUpperCase();
+  return splitTopLevel(m[2], ',').map(part => ({ ...stmtObj, stmt: `${kw} ${part}` }));
+}
+
+/* =====================================================================
+   CONTROL-FLOW BLOCK PARSER
+   ===================================================================== */
+function parseMethodBlocks(code) {
+  const rawStmts = splitAbapStatements(code).flatMap(expandChainedStatement);
+  // Strip outer METHOD ... / ENDMETHOD
+  const inner = rawStmts.filter(x => !/^(METHOD\s+\S+|ENDMETHOD)$/i.test(x.stmt.trim()));
+
+  let pos = 0;
+  function parseUntil(stopRx) {
+    const nodes = [];
+    while (pos < inner.length) {
+      const cur = inner[pos];
+      const up = cur.stmt.toUpperCase();
+      if (stopRx && stopRx.test(up)) break;
+
+      if (/^IF\s+/.test(up)) {
+        pos++;
+        const branches = [{ cond: cur.stmt.replace(/^IF\s+/i, '').trim(), body: parseUntil(/^(ELSEIF\s+|ELSE$|ENDIF$)/i), line: cur.line }];
+        let elseBody = [];
+        while (pos < inner.length) {
+          const h = inner[pos];
+          const hup = h.stmt.toUpperCase();
+          if (/^ELSEIF\s+/.test(hup)) {
+            pos++;
+            branches.push({ cond: h.stmt.replace(/^ELSEIF\s+/i, '').trim(), body: parseUntil(/^(ELSEIF\s+|ELSE$|ENDIF$)/i), line: h.line });
+          } else if (/^ELSE$/.test(hup)) {
+            pos++;
+            elseBody = parseUntil(/^ENDIF$/i);
+          } else if (/^ENDIF$/.test(hup)) {
+            pos++;
+            break;
+          } else break;
+        }
+        nodes.push({ kind: 'IF', branches, elseBody, line: cur.line });
+      } else if (/^CASE\s+/.test(up)) {
+        pos++;
+        const expr = cur.stmt.replace(/^CASE\s+/i, '').trim();
+        const cases = [];
+        let others = [];
+        while (pos < inner.length) {
+          const h = inner[pos];
+          const hup = h.stmt.toUpperCase();
+          if (/^WHEN\s+OTHERS$/i.test(hup)) {
+            pos++;
+            others = parseUntil(/^ENDCASE$/i);
+          } else if (/^WHEN\s+/.test(hup)) {
+            pos++;
+            const whenExpr = h.stmt.replace(/^WHEN\s+/i, '').trim();
+            cases.push({ whenExpr, body: parseUntil(/^(WHEN\s+|ENDCASE$)/i), line: h.line });
+          } else if (/^ENDCASE$/.test(hup)) {
+            pos++;
+            break;
+          } else {
+            pos++;
+          }
+        }
+        nodes.push({ kind: 'CASE', expr, cases, others, line: cur.line });
+      } else if (/^LOOP\s+AT\s+/.test(up)) {
+        pos++;
+        const body = parseUntil(/^ENDLOOP$/i);
+        if (pos < inner.length && /^ENDLOOP$/i.test(inner[pos].stmt)) pos++;
+        nodes.push({ kind: 'LOOP', header: cur.stmt, body, line: cur.line });
+      } else if (/^WHILE\s+/.test(up)) {
+        pos++;
+        const cond = cur.stmt.replace(/^WHILE\s+/i, '').trim();
+        const body = parseUntil(/^ENDWHILE$/i);
+        if (pos < inner.length && /^ENDWHILE$/i.test(inner[pos].stmt)) pos++;
+        nodes.push({ kind: 'WHILE', cond, body, line: cur.line });
+      } else if (/^DO\b/.test(up)) {
+        pos++;
+        const body = parseUntil(/^ENDDO$/i);
+        if (pos < inner.length && /^ENDDO$/i.test(inner[pos].stmt)) pos++;
+        nodes.push({ kind: 'DO', header: cur.stmt, body, line: cur.line });
+      } else if (/^TRY$/.test(up)) {
+        pos++;
+        const tryBody = parseUntil(/^(CATCH\s+|CLEANUP$|ENDTRY$)/i);
+        const catches = [];
+        let cleanupBody = [];
+        while (pos < inner.length) {
+          const h = inner[pos];
+          const hup = h.stmt.toUpperCase();
+          if (/^CATCH\s+/.test(hup)) {
+            pos++;
+            catches.push({ header: h.stmt, body: parseUntil(/^(CATCH\s+|CLEANUP$|ENDTRY$)/i), line: h.line });
+          } else if (/^CLEANUP$/.test(hup)) {
+            pos++;
+            cleanupBody = parseUntil(/^ENDTRY$/i);
+          } else if (/^ENDTRY$/.test(hup)) {
+            pos++;
+            break;
+          } else break;
+        }
+        nodes.push({ kind: 'TRY', tryBody, catches, cleanupBody, line: cur.line });
+      } else {
+        pos++;
+        nodes.push({ kind: 'STMT', stmt: cur.stmt, line: cur.line });
+      }
+    }
+    return nodes;
+  }
+
+  return parseUntil(null);
+}
+
+/* =====================================================================
+   GENERIC ABAP RUNTIME ENGINE
+   ===================================================================== */
+export class AbapRuntime {
+  constructor(model, db) {
+    this.model = model;
+    this.db = db;
+    this.constantsCache = {};
+    this.astCache = new Map();
+    this.steps = 0;
+    this.callDepth = 0;
+    this.callTrace = [];
+    this.logs = [];
+    this.sy = this._defaultSy();
+    this._indexConstants();
+  }
+
+  _defaultSy() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const sys = this.db?.system || {};
+    return {
+      SUBRC: 0,
+      DBCNT: 0,
+      INDEX: 0,
+      TABIX: 0,
+      UNAME: sys.uname || 'DEVELOPER',
+      SYSID: sys.sysid || 'DEV',
+      MANDT: sys.mandt || '100',
+      LANGU: sys.langu || 'E',
+      DATUM: `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`,
+      UZEIT: `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`,
+    };
+  }
+
+  _indexConstants() {
+    this.constantsCache = {
+      CL_ABAP_CHAR_UTILITIES: { NEWLINE: '\n', CR_LF: '\r\n', HORIZONTAL_TAB: '\t' },
+      IF_HTTP_CLIENT: { CO_DISABLED: 0, CO_ENABLED: 1 },
+      IF_HTTP_REQUEST: { CO_REQUEST_METHOD_GET: 'GET', CO_REQUEST_METHOD_POST: 'POST', CO_REQUEST_METHOD_PUT: 'PUT', CO_REQUEST_METHOD_PATCH: 'PATCH', CO_REQUEST_METHOD_DELETE: 'DELETE' },
+      '/UI2/CL_JSON': {
+        'PRETTY_MODE-CAMEL_CASE': 'camel_case',
+        'PRETTY_MODE-LOW_CASE': 'low_case',
+        'PRETTY_MODE-NONE': 'none',
+      },
+    };
+    for (const obj of Object.values(this.model?.oo || {})) {
+      const map = {};
+      for (const attr of (obj.attributes || [])) {
+        if (attr.level === 'Constant' && attr.initialValue !== undefined) {
+          map[attr.name.toUpperCase()] = this._parseSimpleLiteral(attr.initialValue);
+        }
+      }
+      this.constantsCache[obj.name.toUpperCase()] = map;
+    }
+  }
+
+  _parseSimpleLiteral(raw) {
+    const s = String(raw || '').trim();
+    if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('`') && s.endsWith('`'))) {
+      return s.slice(1, -1).replace(/''/g, "'");
+    }
+    if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
+    if (/^ABAP_TRUE$/i.test(s)) return 'X';
+    if (/^ABAP_FALSE$/i.test(s)) return '';
+    return s;
+  }
+
+  defaultValueForType(typeName) {
+    const u = String(typeName || '').toUpperCase().trim();
+    if (!u || u === 'ANY' || u === 'CLIKE' || u === 'STRING' || u.startsWith('CHAR') || u === 'TRKORR' || u === 'TRKORR_P' || u === 'PGMID' || u === 'TROBJTYPE' || u === 'TRFUNCTION' || u === 'MANDT' || u === 'TMSSYSNAM' || u === 'RFCDEST' || u === 'DEVCLASS' || u === 'SOBJ_NAME' || u === 'VERSNO' || u === 'PROGNAME' || u === 'SEOCLSNAME' || u === 'UNAME' || u === 'SYMSGTY' || u === 'TRATTR' || u === 'TRVALUE' || u === 'TRREF' || u === 'TMSDOMNAM' || u === 'D' || u === 'T') {
+      return '';
+    }
+    if (u === 'I' || u === 'INT4' || u === 'INT8' || u === 'P' || u === 'F' || u === 'DECFLOAT34') return 0;
+    if (u === 'STRING_TABLE' || u === 'INT4_TABLE' || u === 'TRKORRS' || u === 'BAL_T_LOGH' || u.includes('TABLE OF') || u.startsWith('RANGE OF')) return [];
+    if (u.startsWith('REF TO ')) return null;
+
+    const ddic = this.model?.ddic?.[u];
+    if (ddic) {
+      if (ddic.kind === 'TTYP') return [];
+      if (ddic.kind === 'TABL' || ddic.kind === 'STRU') {
+        const obj = {};
+        for (const f of (ddic.fields || [])) {
+          obj[f.name.toUpperCase()] = this.defaultValueForType(f.rollname || f.datatype);
+        }
+        return obj;
+      }
+      if (ddic.kind === 'DTEL') {
+        return this.defaultValueForType(ddic.domain);
+      }
+      if (ddic.kind === 'DOMA') {
+        const dt = (ddic.datatype || '').toUpperCase();
+        if (['INT1', 'INT2', 'INT4', 'INT8', 'DEC', 'FLTP', 'QUAN', 'CURR'].includes(dt)) return 0;
+        return '';
+      }
+    }
+    return '';
+  }
+
+  /* =====================================================================
+     PUBLIC ENTRY POINT: EXECUTE ANY METHOD ON ANY CLASS
+     ===================================================================== */
+  executeMethod({ className, methodName, inputs = {}, instanceAttrs = null }) {
+    const t0 = nowMs();
+    this.steps = 0;
+    this.callDepth = 0;
+    this.callTrace = [];
+    this.logs = [];
+    this.sy = this._defaultSy();
+    this.db.clearRunTraces();
+
+    const clsUp = String(className || '').toUpperCase();
+    const methUp = String(methodName || '').toUpperCase();
+    const cls = this.model?.oo?.[clsUp];
+    if (!cls) {
+      return { ok: false, error: `Class ${clsUp} not found in loaded repository.`, durationMs: 0 };
+    }
+    const meth = this._findMethod(clsUp, methUp);
+    if (!meth) {
+      return { ok: false, error: `Method ${clsUp}=>${methUp} not found.`, durationMs: 0 };
+    }
+
+    let instance = null;
+    if (meth.level !== 'Static Method') {
+      instance = this.instantiateClass(clsUp, {});
+      if (instanceAttrs) Object.assign(instance.attrs, normalizeRowKeys(instanceAttrs));
+    }
+
+    try {
+      const result = this._invokeMethod({
+        className: clsUp,
+        methodName: meth.name,
+        instance,
+        args: normalizeRowKeys(inputs),
+      });
+      return {
+        ok: true,
+        className: clsUp,
+        methodName: meth.name,
+        returning: result.returning,
+        exporting: result.exporting,
+        changing: result.changing,
+        sy: { ...this.sy },
+        durationMs: +(nowMs() - t0).toFixed(2),
+        steps: this.steps,
+        callTrace: this.callTrace,
+        sqlTrace: [...this.db.sqlTrace],
+        mutations: [...this.db.mutations],
+        httpTrace: [...this.db.httpTrace],
+        logs: [...this.logs],
+      };
+    } catch (err) {
+      if (err instanceof FlowSignal && (err.kind === 'EXCEPTION' || err.kind === 'MESSAGE_CANCEL')) {
+        const excObj = err.payload;
+        let errText = '';
+        if (err.kind === 'MESSAGE_CANCEL') {
+          errText = String(excObj?.message || 'Cancelled via MESSAGE ... RAISING cancel');
+        } else if (excObj?.__abapObj) {
+          try {
+            const tr = this._invokeMethod({ className: excObj.className, methodName: 'IF_MESSAGE~GET_TEXT', instance: excObj, args: {} });
+            errText = tr.returning || excObj.attrs.MV_MESSAGE || excObj.className;
+          } catch {
+            errText = excObj.attrs?.MV_MESSAGE || excObj.className;
+          }
+        } else {
+          errText = String(excObj || 'ABAP Exception raised');
+        }
+        return {
+          ok: false,
+          abapException: true,
+          exceptionType: err.kind === 'MESSAGE_CANCEL' ? 'RAISING CANCEL (BAdI Block)' : (excObj?.className || 'CX_ROOT'),
+          exceptionAttrs: excObj?.attrs ? deepClone(excObj.attrs) : null,
+          error: errText,
+          sy: { ...this.sy },
+          durationMs: +(nowMs() - t0).toFixed(2),
+          steps: this.steps,
+          callTrace: this.callTrace,
+          sqlTrace: [...this.db.sqlTrace],
+          mutations: [...this.db.mutations],
+          httpTrace: [...this.db.httpTrace],
+          logs: [...this.logs],
+        };
+      }
+      return {
+        ok: false,
+        error: err.message || String(err),
+        sy: { ...this.sy },
+        durationMs: +(nowMs() - t0).toFixed(2),
+        steps: this.steps,
+        callTrace: this.callTrace,
+        sqlTrace: [...this.db.sqlTrace],
+        mutations: [...this.db.mutations],
+        httpTrace: [...this.db.httpTrace],
+        logs: [...this.logs],
+      };
+    }
+  }
+
+  instantiateClass(className, ctorArgs = {}) {
+    const clsUp = String(className || '').toUpperCase();
+    const cls = this.model?.oo?.[clsUp];
+    const obj = { __abapObj: true, className: clsUp, attrs: {} };
+    if (cls) {
+      for (const a of (cls.attributes || [])) {
+        if (a.level !== 'Constant') {
+          obj.attrs[a.name.toUpperCase()] = a.initialValue
+            ? this._parseSimpleLiteral(a.initialValue)
+            : this.defaultValueForType(a.typing === 'TYPE REF TO' ? `REF TO ${a.type}` : a.type);
+        }
+      }
+      const ctor = this._findMethod(clsUp, 'CONSTRUCTOR');
+      if (ctor && ctor.code) {
+        this._invokeMethod({ className: clsUp, methodName: 'CONSTRUCTOR', instance: obj, args: ctorArgs });
+      }
+    }
+    return obj;
+  }
+
+  _findMethod(className, methodName) {
+    let curClsName = String(className || '').toUpperCase();
+    const target = String(methodName || '').toUpperCase();
+    const visited = new Set();
+
+    while (curClsName && !visited.has(curClsName)) {
+      visited.add(curClsName);
+      const cls = this.model?.oo?.[curClsName];
+      if (!cls) break;
+      const exact = cls.methods.find(m => m.name === target);
+      if (exact) return exact;
+      // Match interface-qualified method (e.g. GET_PULL_REQUEST -> ZIF_ADO_GIT_CLIENT~GET_PULL_REQUEST)
+      const intfMatch = cls.methods.find(m => m.name.endsWith('~' + target));
+      if (intfMatch) return intfMatch;
+      // Match unqualified when target is qualified
+      if (target.includes('~')) {
+        const short = target.split('~').pop();
+        const shortMatch = cls.methods.find(m => m.name === short);
+        if (shortMatch) return shortMatch;
+      }
+      curClsName = cls.superclass;
+    }
+    return null;
+  }
+
+  _getMethodAst(className, method) {
+    const key = `${className}::${method.name}`;
+    if (!this.astCache.has(key)) {
+      this.astCache.set(key, parseMethodBlocks(method.code || ''));
+    }
+    return this.astCache.get(key);
+  }
+
+  _resolveSignatureParams(className, method) {
+    if (method.parameters && method.parameters.length) return method.parameters;
+    // If interface method implementation (e.g. ZIF_...~METH or IF_EX_CTS_REQUEST_CHECK~CHECK_BEFORE_RELEASE)
+    if (method.name.includes('~')) {
+      const [intfName, mShort] = method.name.split('~');
+      const intf = this.model?.oo?.[intfName];
+      const im = intf?.methods?.find(m => m.name === mShort);
+      if (im?.parameters?.length) return im.parameters;
+      if (intfName === 'IF_EX_CTS_REQUEST_CHECK' && mShort === 'CHECK_BEFORE_RELEASE') {
+        return [
+          { name: 'REQUEST', kind: 'IMPORTING', type: 'TRKORR' },
+          { name: 'TYPE', kind: 'IMPORTING', type: 'TRFUNCTION' },
+          { name: 'OWNER', kind: 'IMPORTING', type: 'UNAME', optional: true },
+        ];
+      }
+      if (intfName === 'IF_MESSAGE' && (mShort === 'GET_TEXT' || mShort === 'GET_LONGTEXT')) {
+        return [{ name: 'RESULT', kind: 'RETURNING', type: 'STRING' }];
+      }
+    }
+    return [];
+  }
+
+  _invokeMethod({ className, methodName, instance = null, args = {}, suppliedSet = null }) {
+    if (++this.callDepth > MAX_CALL_DEPTH) {
+      throw new Error(`Maximum ABAP call stack depth (${MAX_CALL_DEPTH}) exceeded at ${className}=>${methodName}.`);
+    }
+    const t0 = nowMs();
+
+    // Handle built-in SAP standard classes
+    const builtin = this._tryBuiltinClassMethod(className, methodName, instance, args);
+    if (builtin !== undefined) {
+      this.callDepth--;
+      return builtin;
+    }
+
+    const meth = this._findMethod(className, methodName);
+    if (!meth || !meth.code) {
+      this.callDepth--;
+      return { returning: '', exporting: {}, changing: {} };
+    }
+
+    const params = this._resolveSignatureParams(className, meth);
+    const locals = {};
+    const supplied = suppliedSet || new Set(Object.keys(args).map(k => k.toUpperCase()));
+
+    // Handle single positional unnamed argument (passed as __POS_0)
+    if (args.__POS_0 !== undefined) {
+      const impParams = params.filter(p => p.kind === 'IMPORTING');
+      if (impParams.length >= 1) {
+        args[impParams[0].name] = args.__POS_0;
+        supplied.add(impParams[0].name);
+      }
+    }
+
+    for (const p of params) {
+      if (args[p.name] !== undefined) {
+        locals[p.name] = deepClone(args[p.name]);
+      } else if (p.default) {
+        locals[p.name] = this.evalExpr(p.default, { locals: {}, instance: null, className, supplied: new Set() });
+      } else {
+        locals[p.name] = this.defaultValueForType(p.typing === 'TYPE REF TO' ? `REF TO ${p.type}` : p.type);
+      }
+    }
+
+    const ctx = { className, methodName: meth.name, instance, locals, params, supplied };
+    const ast = this._getMethodAst(className, meth);
+    const traceEntry = {
+      depth: this.callDepth - 1,
+      target: `${className}=>${meth.name}`,
+      status: 'OK',
+      durationMs: 0,
+    };
+    this.callTrace.push(traceEntry);
+
+    try {
+      this._execBlock(ast, ctx);
+    } catch (sig) {
+      if (sig instanceof FlowSignal && sig.kind === 'RETURN') {
+        // Normal method return
+      } else {
+        traceEntry.status = sig instanceof FlowSignal ? sig.kind : 'ERROR';
+        traceEntry.durationMs = +(nowMs() - t0).toFixed(2);
+        this.callDepth--;
+        throw sig;
+      }
+    }
+
+    traceEntry.durationMs = +(nowMs() - t0).toFixed(2);
+    const retParam = params.find(p => p.kind === 'RETURNING');
+    const exporting = {};
+    const changing = {};
+    for (const p of params) {
+      if (p.kind === 'EXPORTING') exporting[p.name] = locals[p.name];
+      if (p.kind === 'CHANGING') changing[p.name] = locals[p.name];
+    }
+
+    this.callDepth--;
+    return {
+      returning: retParam ? locals[retParam.name] : undefined,
+      exporting,
+      changing,
+    };
+  }
+
+  /* =====================================================================
+     BUILT-IN SAP SYSTEM CLASSES (/UI2/CL_JSON, CL_HTTP_CLIENT, CL_OO_*)
+     ===================================================================== */
+  _tryBuiltinClassMethod(className, methodName, instance, args) {
+    const cls = String(className || '').toUpperCase();
+    const m = String(methodName || '').toUpperCase();
+
+    // /UI2/CL_JSON
+    if (cls === '/UI2/CL_JSON') {
+      if (m === 'SERIALIZE') {
+        const data = args.DATA !== undefined ? args.DATA : args.__POS_0;
+        const pretty = String(args.PRETTY_NAME || 'none').toLowerCase();
+        const compress = args.COMPRESS === 'X' || args.COMPRESS === true;
+        return {
+          returning: serializeAbapToJson(data, { camelCase: pretty.includes('camel'), compress }),
+          exporting: {}, changing: {},
+        };
+      }
+      if (m === 'DESERIALIZE') {
+        const raw = args.JSON || '';
+        let parsed = {};
+        try { parsed = JSON.parse(raw); } catch { parsed = {}; }
+        const updated = deserializeJsonToAbap(parsed, args.DATA);
+        return { returning: undefined, exporting: {}, changing: { DATA: updated } };
+      }
+    }
+
+    // CL_OO_CLASSNAME_SERVICE
+    if (cls === 'CL_OO_CLASSNAME_SERVICE') {
+      const name = String(args.CLSNAME || args.__POS_0 || '').toUpperCase().trim();
+      if (m === 'GET_CLASSPOOL_NAME') {
+        return { returning: name.padEnd(30, '=') + 'CP', exporting: {}, changing: {} };
+      }
+      if (m === 'GET_ALL_CLASS_INCLUDES') {
+        return { returning: [name.padEnd(30, '=') + 'CP'], exporting: {}, changing: {} };
+      }
+      if (m === 'GET_METHOD_INCLUDE') {
+        const key = args.MTDKEY || args.__POS_0 || {};
+        const c = String(key.CLSNAME || '').toUpperCase().trim();
+        return { returning: c ? c.padEnd(30, '=') + 'CP' : '', exporting: {}, changing: {} };
+      }
+    }
+
+    // CL_HTTP_UTILITY
+    if (cls === 'CL_HTTP_UTILITY') {
+      if (m === 'ESCAPE_URL') {
+        const s = String(args.UNESCAPED !== undefined ? args.UNESCAPED : (args.__POS_0 ?? ''));
+        return { returning: encodeURIComponent(s), exporting: {}, changing: {} };
+      }
+      if (m === 'SET_REQUEST_URI') {
+        const req = args.REQUEST;
+        if (req?.attrs) req.attrs.URI = String(args.URI || '');
+        return { returning: undefined, exporting: {}, changing: {} };
+      }
+      if (m === 'ENCODE_BASE64' || m === 'ENCODE_X_BASE64') {
+        const s = String(args.UNESCAPED || args.UNENCODED || args.__POS_0 || '');
+        const b64 = typeof btoa === 'function' ? btoa(unescape(encodeURIComponent(s))) : s;
+        return { returning: b64, exporting: {}, changing: {} };
+      }
+    }
+
+    // CL_HTTP_CLIENT & Mock Request/Response objects
+    if (cls === 'CL_HTTP_CLIENT' && (m === 'CREATE_BY_DESTINATION' || m === 'CREATE_BY_URL')) {
+      const dest = String(args.DESTINATION || args.URL || '');
+      const reqObj = { __abapObj: true, className: '__HTTP_REQUEST', attrs: { METHOD: 'GET', URI: args.URL || '', BODY: '', HEADERS: {} } };
+      const respObj = { __abapObj: true, className: '__HTTP_RESPONSE', attrs: { CODE: 0, REASON: '', BODY: '' } };
+      const clientObj = {
+        __abapObj: true,
+        className: '__HTTP_CLIENT',
+        attrs: { DESTINATION: dest, REQUEST: reqObj, RESPONSE: respObj, PROPERTYTYPE_LOGON_POPUP: 0, LAST_ERROR: '' },
+      };
+      this.sy.SUBRC = 0;
+      return { returning: undefined, exporting: { CLIENT: clientObj }, changing: {} };
+    }
+
+    if (cls === '__HTTP_REQUEST') {
+      const val = args.__POS_0 !== undefined ? args.__POS_0 : (args.DATA ?? args.VALUE ?? args.CONTENT_TYPE ?? args.METHOD ?? '');
+      if (m === 'SET_METHOD') instance.attrs.METHOD = String(val).toUpperCase();
+      else if (m === 'SET_CONTENT_TYPE') instance.attrs.HEADERS['Content-Type'] = String(val);
+      else if (m === 'SET_HEADER_FIELD') instance.attrs.HEADERS[String(args.NAME || '')] = String(args.VALUE || '');
+      else if (m === 'SET_CDATA') instance.attrs.BODY = String(val);
+      return { returning: undefined, exporting: {}, changing: {} };
+    }
+
+    if (cls === '__HTTP_CLIENT') {
+      if (m === 'SEND') {
+        const req = instance.attrs.REQUEST.attrs;
+        const res = this.db.handleMockHttp({
+          destination: instance.attrs.DESTINATION,
+          method: req.METHOD,
+          uri: req.URI,
+          body: req.BODY,
+        });
+        instance.attrs.RESPONSE.attrs = { CODE: res.status, REASON: res.reason, BODY: res.body };
+        this.sy.SUBRC = 0;
+        return { returning: undefined, exporting: {}, changing: {} };
+      }
+      if (m === 'RECEIVE' || m === 'CLOSE') {
+        this.sy.SUBRC = 0;
+        return { returning: undefined, exporting: {}, changing: {} };
+      }
+      if (m === 'GET_LAST_ERROR') {
+        return { returning: undefined, exporting: { CODE: 0, MESSAGE: instance.attrs.LAST_ERROR || '' }, changing: {} };
+      }
+    }
+
+    if (cls === '__HTTP_RESPONSE') {
+      if (m === 'GET_STATUS') {
+        return { returning: undefined, exporting: { CODE: instance.attrs.CODE, REASON: instance.attrs.REASON }, changing: {} };
+      }
+      if (m === 'GET_CDATA') {
+        return { returning: instance.attrs.BODY || '', exporting: {}, changing: {} };
+      }
+    }
+
+    // Exception superclass constructor / GET_TEXT fallback
+    if (cls === 'CX_STATIC_CHECK' || cls === 'CX_ROOT') {
+      if (m === 'CONSTRUCTOR' && instance) {
+        if (args.PREVIOUS) instance.attrs.PREVIOUS = args.PREVIOUS;
+        return { returning: undefined, exporting: {}, changing: {} };
+      }
+    }
+
+    return undefined;
+  }
+
+  /* =====================================================================
+     STATEMENT EXECUTION
+     ===================================================================== */
+  _execBlock(nodes, ctx) {
+    for (const node of nodes) {
+      if (++this.steps > MAX_STEPS) {
+        throw new Error(`ABAP execution aborted after ${MAX_STEPS} steps (loop safety guard).`);
+      }
+
+      if (node.kind === 'IF') {
+        let ran = false;
+        for (const br of node.branches) {
+          if (this.evalCondition(br.cond, ctx)) {
+            this._execBlock(br.body, ctx);
+            ran = true;
+            break;
+          }
+        }
+        if (!ran && node.elseBody.length) this._execBlock(node.elseBody, ctx);
+      } else if (node.kind === 'CASE') {
+        const val = this.evalExpr(node.expr, ctx);
+        let matched = false;
+        for (const c of node.cases) {
+          const alts = splitByKeywordTopLevel(c.whenExpr, /\bOR\b/i);
+          const pieces = [];
+          let last = 0;
+          for (const a of alts) { pieces.push(c.whenExpr.slice(last, a.index).trim()); last = a.index + a.length; }
+          pieces.push(c.whenExpr.slice(last).trim());
+          if (pieces.some(p => this._eq(val, this.evalExpr(p, ctx)))) {
+            this._execBlock(c.body, ctx);
+            matched = true;
+            break;
+          }
+        }
+        if (!matched && node.others.length) this._execBlock(node.others, ctx);
+      } else if (node.kind === 'LOOP') {
+        this._execLoop(node, ctx);
+      } else if (node.kind === 'WHILE') {
+        while (this.evalCondition(node.cond, ctx)) {
+          if (++this.steps > MAX_STEPS) throw new Error('WHILE loop exceeded maximum step limit.');
+          try {
+            this._execBlock(node.body, ctx);
+          } catch (sig) {
+            if (sig instanceof FlowSignal && sig.kind === 'CONTINUE') continue;
+            if (sig instanceof FlowSignal && sig.kind === 'EXIT') break;
+            throw sig;
+          }
+        }
+      } else if (node.kind === 'DO') {
+        const mTimes = node.header.match(/^DO\s+(.+?)\s+TIMES$/i);
+        const maxIter = mTimes ? Number(this.evalExpr(mTimes[1], ctx)) : 1000;
+        for (let i = 1; i <= maxIter; i++) {
+          this.sy.INDEX = i;
+          try {
+            this._execBlock(node.body, ctx);
+          } catch (sig) {
+            if (sig instanceof FlowSignal && sig.kind === 'CONTINUE') continue;
+            if (sig instanceof FlowSignal && sig.kind === 'EXIT') break;
+            throw sig;
+          }
+        }
+      } else if (node.kind === 'TRY') {
+        try {
+          this._execBlock(node.tryBody, ctx);
+        } catch (sig) {
+          if (sig instanceof FlowSignal && sig.kind === 'EXCEPTION') {
+            let caught = false;
+            for (const c of node.catches) {
+              const mC = c.header.match(/^CATCH\s+([\s\S]+?)(?:\s+INTO\s+(?:DATA\(\s*([a-zA-Z0-9_]+)\s*\)|([a-zA-Z0-9_]+)))?$/i);
+              if (!mC) continue;
+              const excTypes = mC[1].trim().toUpperCase().split(/\s+/);
+              const thrownCls = sig.payload?.className || 'CX_ROOT';
+              if (excTypes.includes('CX_ROOT') || excTypes.includes('CX_STATIC_CHECK') || excTypes.includes(thrownCls)) {
+                const intoVar = (mC[2] || mC[3] || '').toUpperCase();
+                if (intoVar) ctx.locals[intoVar] = sig.payload;
+                this._execBlock(c.body, ctx);
+                caught = true;
+                break;
+              }
+            }
+            if (!caught) {
+              if (node.cleanupBody.length) this._execBlock(node.cleanupBody, ctx);
+              throw sig;
+            }
+          } else {
+            throw sig;
+          }
+        }
+      } else {
+        this._execStmt(node.stmt, ctx);
+      }
+    }
+  }
+
+  _execLoop(node, ctx) {
+    const m = node.header.match(/^LOOP\s+AT\s+(.+?)\s+INTO\s+(?:DATA\(\s*([a-zA-Z0-9_]+)\s*\)|([a-zA-Z0-9_]+))(?:\s+FROM\s+(.+))?$/i);
+    if (!m) return;
+    const tbl = this.evalExpr(m[1].trim(), ctx);
+    const targetVar = (m[2] || m[3]).toUpperCase();
+    const startIdx = m[4] ? Math.max(1, Number(this.evalExpr(m[4].trim(), ctx))) : 1;
+    if (!Array.isArray(tbl)) return;
+
+    for (let i = startIdx - 1; i < tbl.length; i++) {
+      this.sy.TABIX = i + 1;
+      ctx.locals[targetVar] = deepClone(tbl[i]);
+      try {
+        this._execBlock(node.body, ctx);
+      } catch (sig) {
+        if (sig instanceof FlowSignal && sig.kind === 'CONTINUE') continue;
+        if (sig instanceof FlowSignal && sig.kind === 'EXIT') break;
+        throw sig;
+      }
+    }
+  }
+
+  _execStmt(rawStmt, ctx) {
+    const s = rawStmt.trim();
+    const up = s.toUpperCase();
+    if (!s) return;
+
+    if (up === 'RETURN') throw new FlowSignal('RETURN');
+    if (up === 'EXIT') throw new FlowSignal('EXIT');
+    if (up === 'CONTINUE') throw new FlowSignal('CONTINUE');
+
+    // CLEAR var
+    if (/^CLEAR\s+/i.test(s)) {
+      const target = s.replace(/^CLEAR\s+/i, '').trim();
+      const curVal = this._readLValue(target, ctx);
+      const cleared = Array.isArray(curVal) ? [] : (typeof curVal === 'number' ? 0 : (curVal && typeof curVal === 'object' && !curVal.__abapObj ? this._clearStruct(curVal) : ''));
+      this._writeLValue(target, cleared, ctx);
+      return;
+    }
+
+    // DATA / FINAL declaration without assignment
+    const mDecl = s.match(/^(?:DATA|FINAL)\s+([a-zA-Z0-9_]+)\s+(TYPE\s+REF\s+TO|TYPE\s+(?:STANDARD|SORTED|HASHED)\s+TABLE\s+OF|TYPE\s+RANGE\s+OF|TYPE|LIKE)\s+([^\s]+)(.*)$/i);
+    if (mDecl) {
+      const vname = mDecl[1].toUpperCase();
+      const typing = mDecl[2].toUpperCase();
+      const tname = mDecl[3].toUpperCase();
+      const valM = (mDecl[4] || '').match(/\bVALUE\s+(.+)$/i);
+      if (valM) ctx.locals[vname] = this.evalExpr(valM[1].trim(), ctx);
+      else if (typing.includes('TABLE OF') || typing.includes('RANGE OF')) ctx.locals[vname] = [];
+      else if (typing.includes('REF TO')) ctx.locals[vname] = null;
+      else ctx.locals[vname] = this.defaultValueForType(tname);
+      return;
+    }
+
+    // RAISE EXCEPTION NEW zcx_...( ... )
+    const mRaise = s.match(/^RAISE\s+EXCEPTION\s+([\s\S]+)$/i);
+    if (mRaise) {
+      const excObj = this.evalExpr(mRaise[1].trim(), ctx);
+      throw new FlowSignal('EXCEPTION', excObj);
+    }
+
+    // MESSAGE expr TYPE 'E' RAISING cancel
+    const mMsg = s.match(/^MESSAGE\s+([\s\S]+?)\s+TYPE\s+'([EISWA])'(?:\s+RAISING\s+(\S+))?$/i);
+    if (mMsg) {
+      const msgText = String(this.evalExpr(mMsg[1].trim(), ctx));
+      const msgType = mMsg[2].toUpperCase();
+      const raising = (mMsg[3] || '').toUpperCase();
+      this.logs.push({ msgty: msgType, message: msgText, source: `${ctx.className}=>${ctx.methodName}` });
+      if (raising) {
+        throw new FlowSignal('MESSAGE_CANCEL', { message: msgText, msgType, raising });
+      }
+      return;
+    }
+
+    // GET TIME STAMP FIELD DATA(lv_ts) / lv_ts
+    const mTs = s.match(/^GET\s+TIME\s+STAMP\s+FIELD\s+(?:DATA\(\s*([a-zA-Z0-9_]+)\s*\)|([a-zA-Z0-9_-]+))$/i);
+    if (mTs) {
+      const target = (mTs[1] || mTs[2]).toUpperCase();
+      const ts = `${this.sy.DATUM}${this.sy.UZEIT}`;
+      this._writeLValue(target, ts, ctx);
+      return;
+    }
+
+    // READ REPORT prog INTO itab
+    const mReadRep = s.match(/^READ\s+REPORT\s+(.+?)\s+INTO\s+([a-zA-Z0-9_-]+)$/i);
+    if (mReadRep) {
+      const prog = String(this.evalExpr(mReadRep[1].trim(), ctx)).toUpperCase().trim();
+      const lines = this._readReportLines(prog);
+      this._writeLValue(mReadRep[2].trim(), lines, ctx);
+      this.sy.SUBRC = lines.length > 0 ? 0 : 4;
+      return;
+    }
+
+    // SPLIT expr AT sep INTO TABLE itab
+    const mSplit = s.match(/^SPLIT\s+(.+?)\s+AT\s+(.+?)\s+INTO\s+TABLE\s+([a-zA-Z0-9_-]+)$/i);
+    if (mSplit) {
+      const str = String(this.evalExpr(mSplit[1].trim(), ctx));
+      const sep = String(this.evalExpr(mSplit[2].trim(), ctx));
+      this._writeLValue(mSplit[3].trim(), str.split(sep), ctx);
+      return;
+    }
+
+    // INSERT expr INTO TABLE itab
+    const mInsTab = s.match(/^INSERT\s+(.+?)\s+INTO\s+TABLE\s+([a-zA-Z0-9_-]+)$/i);
+    if (mInsTab) {
+      const val = deepClone(this.evalExpr(mInsTab[1].trim(), ctx));
+      const itab = this._readLValue(mInsTab[2].trim(), ctx);
+      if (Array.isArray(itab)) {
+        const keyJson = JSON.stringify(val);
+        if (!itab.some(x => JSON.stringify(x) === keyJson)) itab.push(val);
+      }
+      this.sy.SUBRC = 0;
+      return;
+    }
+
+    // APPEND expr TO itab
+    const mApp = s.match(/^APPEND\s+(.+?)\s+TO\s+([a-zA-Z0-9_-]+)$/i);
+    if (mApp) {
+      const val = deepClone(this.evalExpr(mApp[1].trim(), ctx));
+      const itab = this._readLValue(mApp[2].trim(), ctx);
+      if (Array.isArray(itab)) itab.push(val);
+      return;
+    }
+
+    // SORT itab BY col [DESCENDING|ASCENDING]
+    const mSort = s.match(/^SORT\s+([a-zA-Z0-9_-]+)(?:\s+BY\s+([a-zA-Z0-9_]+)(?:\s+(DESCENDING|ASCENDING))?)?$/i);
+    if (mSort) {
+      const itab = this._readLValue(mSort[1].trim(), ctx);
+      const col = mSort[2]?.toUpperCase();
+      const desc = /^DESC/i.test(mSort[3] || '');
+      if (Array.isArray(itab)) {
+        itab.sort((a, b) => {
+          const av = col ? a?.[col] : a;
+          const bv = col ? b?.[col] : b;
+          const cmp = String(av ?? '').localeCompare(String(bv ?? ''));
+          return desc ? -cmp : cmp;
+        });
+      }
+      return;
+    }
+
+    // Open SQL: SELECT / MODIFY / DELETE
+    if (/^SELECT\s+/i.test(s)) { this._execSelect(s, ctx); return; }
+    if (/^MODIFY\s+([a-zA-Z0-9_]+)\s+FROM\s+@?(.+)$/i.test(s)) {
+      const mMod = s.match(/^MODIFY\s+([a-zA-Z0-9_]+)\s+FROM\s+@?(.+)$/i);
+      const row = this.evalExpr(mMod[2].trim(), ctx);
+      const res = this.db.modify(mMod[1].toUpperCase(), row, s);
+      this.sy.SUBRC = res.subrc;
+      this.sy.DBCNT = res.dbcnt;
+      return;
+    }
+
+    // CALL FUNCTION 'FM_NAME' ...
+    if (/^CALL\s+FUNCTION\s+/i.test(s)) { this._execCallFunction(s, ctx); return; }
+
+    // Compound assignment: lv_x += 1 / lv_x -= 1
+    const mComp = s.match(/^([a-zA-Z0-9_\-\[\]\s]+?)\s*(\+=|-=)\s*([\s\S]+)$/);
+    if (mComp) {
+      const lhs = mComp[1].trim();
+      const cur = Number(this._readLValue(lhs, ctx) || 0);
+      const rhs = Number(this.evalExpr(mComp[3].trim(), ctx) || 0);
+      this._writeLValue(lhs, mComp[2] === '+=' ? cur + rhs : cur - rhs, ctx);
+      return;
+    }
+
+    // Assignment: DATA(lv_x) = expr  OR  lhs = expr
+    const eqIdx = this._findTopLevelAssignEq(s);
+    if (eqIdx > 0) {
+      const rawLhs = s.slice(0, eqIdx).trim();
+      const rhsExpr = s.slice(eqIdx + 1).trim();
+      const val = this.evalExpr(rhsExpr, ctx);
+      const mInl = rawLhs.match(/^(?:DATA|FINAL)\(\s*([a-zA-Z0-9_]+)\s*\)$/i);
+      if (mInl) {
+        ctx.locals[mInl[1].toUpperCase()] = deepClone(val);
+      } else {
+        this._writeLValue(rawLhs, deepClone(val), ctx);
+      }
+      return;
+    }
+
+    // Standalone method call (with or without CALL METHOD)
+    const callStr = s.replace(/^CALL\s+METHOD\s+/i, '').trim();
+    this._execCallExpression(callStr, ctx);
+  }
+
+  _clearStruct(obj) {
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+      out[k] = Array.isArray(v) ? [] : (typeof v === 'number' ? 0 : (v && typeof v === 'object' ? this._clearStruct(v) : ''));
+    }
+    return out;
+  }
+
+  _findTopLevelAssignEq(str) {
+    // Only match `=` when it's an assignment (not inside parens/brackets/quotes and not `=`, `<=`, `>=`, `<>`, `=>`)
+    let depth = 0, sq = false, pipe = false, pipeBrace = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "'" && !pipe) { sq = !sq; continue; }
+      if (ch === '|' && !sq && (i === 0 || str[i - 1] !== '\\')) {
+        if (!pipe) { pipe = true; pipeBrace = 0; }
+        else if (pipeBrace === 0) { pipe = false; }
+        continue;
+      }
+      if (pipe) {
+        if (ch === '{' && str[i - 1] !== '\\') pipeBrace++;
+        else if (ch === '}' && str[i - 1] !== '\\' && pipeBrace > 0) pipeBrace--;
+        continue;
+      }
+      if (!sq) {
+        if (ch === '(' || ch === '[') depth++;
+        else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+        else if (depth === 0 && ch === '=' && str[i + 1] !== '>' && str[i - 1] !== '<' && str[i - 1] !== '>' && str[i - 1] !== '+' && str[i - 1] !== '-') {
+          // Ensure left side isn't a standalone method call with named params like `foo( a = 1 )`
+          const lhs = str.slice(0, i).trim();
+          if (/^(?:DATA|FINAL)\(\s*[a-zA-Z0-9_]+\s*\)$/i.test(lhs) || /^[a-zA-Z0-9_>-]+(?:\[[^\]]+\])?(?:-[a-zA-Z0-9_]+)*$/.test(lhs)) {
+            return i;
+          }
+          return -1;
+        }
+      }
+    }
+    return -1;
+  }
+
+  /* =====================================================================
+     OPEN SQL STATEMENT EXECUTOR
+     ===================================================================== */
+  _execSelect(stmt, ctx) {
+    const single = /^SELECT\s+SINGLE\s+/i.test(stmt);
+    const body = stmt.replace(/^SELECT\s+(?:SINGLE\s+)?/i, '');
+
+    const fromIdx = body.search(/\bFROM\s+/i);
+    if (fromIdx < 0) return;
+    const fieldsPart = body.slice(0, fromIdx).trim();
+    const afterFrom = body.slice(fromIdx).replace(/^FROM\s+/i, '');
+
+    // Extract table name
+    const mTbl = afterFrom.match(/^([a-zA-Z0-9_]+)\s*([\s\S]*)$/);
+    if (!mTbl) return;
+    const table = mTbl[1].toUpperCase();
+    let rest = mTbl[2].trim();
+
+    // Extract INTO / APPENDING TABLE target
+    let intoMode = 'SCALAR_OR_STRUCT';
+    let intoTarget = '';
+    const mInto = rest.match(/\b(APPENDING\s+TABLE|INTO\s+TABLE|INTO)\s+([\s\S]+)$/i);
+    if (mInto) {
+      const kw = mInto[1].toUpperCase().replace(/\s+/g, ' ');
+      intoMode = kw;
+      intoTarget = mInto[2].trim();
+      rest = rest.slice(0, mInto.index).trim();
+    }
+
+    // Extract ORDER BY
+    let orderBy = [];
+    const mOrder = rest.match(/\bORDER\s+BY\s+([\s\S]+)$/i);
+    if (mOrder) {
+      orderBy = mOrder[1].split(',').map(p => {
+        const toks = p.trim().split(/\s+/);
+        return { field: toks[0], desc: /^DESC/i.test(toks[1] || '') };
+      });
+      rest = rest.slice(0, mOrder.index).trim();
+    }
+
+    // Extract FOR ALL ENTRIES IN @lt
+    let faeRows = null;
+    let faeVarName = '';
+    const mFae = rest.match(/\bFOR\s+ALL\s+ENTRIES\s+IN\s+@?([a-zA-Z0-9_]+)\b/i);
+    if (mFae) {
+      faeVarName = mFae[1].toUpperCase();
+      faeRows = this._readLValue(faeVarName, ctx);
+      rest = rest.replace(mFae[0], '').trim();
+    }
+
+    // Extract WHERE clause
+    const whereClause = rest.replace(/^WHERE\s+/i, '').trim();
+
+    // Aggregate check: MAX( col ) / COUNT( * )
+    const aggM = fieldsPart.match(/^(MAX|MIN|SUM|COUNT)\s*\(\s*([a-zA-Z0-9_*]+)\s*\)$/i);
+    if (aggM) {
+      const pred = whereClause ? this._compileOpenSqlWhere(whereClause, ctx) : null;
+      const res = this.db.selectAggregate({ table, fn: aggM[1], field: aggM[2], predicate: pred, sqlText: stmt });
+      this.sy.SUBRC = res.subrc;
+      this.sy.DBCNT = res.dbcnt;
+      this._assignIntoTarget(intoTarget, res.value, ctx);
+      return;
+    }
+
+    const fields = fieldsPart === '*'
+      ? ['*']
+      : fieldsPart.split(',').map(f => f.trim().toUpperCase()).filter(Boolean);
+
+    let allRows = [];
+    if (faeRows !== null) {
+      if (!Array.isArray(faeRows) || faeRows.length === 0) {
+        this.sy.SUBRC = 4;
+        this.sy.DBCNT = 0;
+        if (intoMode === 'INTO TABLE') this._assignIntoTarget(intoTarget, [], ctx);
+        return;
+      }
+      const seen = new Set();
+      for (const faeRow of faeRows) {
+        const faeCtx = { ...ctx, locals: { ...ctx.locals, [faeVarName]: faeRow } };
+        const pred = whereClause ? this._compileOpenSqlWhere(whereClause, faeCtx, faeVarName, faeRow) : null;
+        const r = this.db.select({ table, fields, single: false, predicate: pred, orderBy, sqlText: stmt });
+        for (const row of r.rows) {
+          const k = JSON.stringify(row);
+          if (!seen.has(k)) { seen.add(k); allRows.push(row); }
+        }
+      }
+      this.sy.SUBRC = allRows.length > 0 ? 0 : 4;
+      this.sy.DBCNT = allRows.length;
+    } else {
+      const pred = whereClause ? this._compileOpenSqlWhere(whereClause, ctx) : null;
+      const res = this.db.select({ table, fields, single, predicate: pred, orderBy, sqlText: stmt });
+      allRows = res.rows;
+      this.sy.SUBRC = res.subrc;
+      this.sy.DBCNT = res.dbcnt;
+    }
+
+    // Assign result to target
+    if (intoMode === 'INTO TABLE') {
+      const values = (fields.length === 1 && fields[0] !== '*' && !this._isTableOfStructTarget(intoTarget))
+        ? allRows.map(r => r[fields[0]])
+        : allRows;
+      this._assignIntoTarget(intoTarget, values, ctx);
+    } else if (intoMode === 'APPENDING TABLE') {
+      const cleanName = intoTarget.replace(/^@/, '').trim();
+      const existing = this._readLValue(cleanName, ctx);
+      const values = (fields.length === 1 && fields[0] !== '*') ? allRows.map(r => r[fields[0]]) : allRows;
+      if (Array.isArray(existing)) existing.push(...values);
+    } else {
+      // INTO @DATA(ls) / INTO (@DATA(a), @DATA(b)) / INTO @lv
+      const row = allRows[0];
+      if (!row) {
+        // Ensure inline DATA(...) variables still exist with initial values on sy-subrc = 4
+        this._initInlineTargetsIfMissing(intoTarget, fields, ctx);
+        return;
+      }
+      if (intoTarget.startsWith('(') && intoTarget.endsWith(')')) {
+        const targets = splitTopLevel(intoTarget.slice(1, -1), ',');
+        targets.forEach((t, idx) => {
+          const col = fields[idx];
+          this._assignIntoTarget(t.trim(), col ? row[col] : '', ctx);
+        });
+      } else if (fields.length === 1 && fields[0] !== '*') {
+        this._assignIntoTarget(intoTarget, row[fields[0]], ctx);
+      } else {
+        this._assignIntoTarget(intoTarget, row, ctx);
+      }
+    }
+  }
+
+  _isTableOfStructTarget(intoTarget) {
+    // Inline @DATA(lt_raw) with multiple fields is always struct; single field like `SELECT trkorr` into `lt_trkorrs` is scalar
+    return false;
+  }
+
+  _initInlineTargetsIfMissing(intoTarget, fields, ctx) {
+    const clean = intoTarget.replace(/^\(|\)$/g, '');
+    for (const part of splitTopLevel(clean, ',')) {
+      const m = part.trim().match(/^@?DATA\(\s*([a-zA-Z0-9_]+)\s*\)$/i);
+      if (m) {
+        const v = m[1].toUpperCase();
+        if (ctx.locals[v] === undefined) {
+          ctx.locals[v] = (fields.length === 1 && fields[0] !== '*') ? '' : {};
+        }
+      }
+    }
+  }
+
+  _assignIntoTarget(targetExpr, value, ctx) {
+    const t = targetExpr.trim().replace(/^@/, '');
+    const mInl = t.match(/^DATA\(\s*([a-zA-Z0-9_]+)\s*\)$/i);
+    if (mInl) {
+      ctx.locals[mInl[1].toUpperCase()] = deepClone(value);
+    } else {
+      this._writeLValue(t, deepClone(value), ctx);
+    }
+  }
+
+  _compileOpenSqlWhere(whereStr, ctx, faeVar = '', faeRow = null) {
+    const resolveHost = (expr) => {
+      const e = expr.trim().replace(/^@/, '');
+      if (faeVar && e.toUpperCase() === `${faeVar}-TABLE_LINE`) return faeRow;
+      if (faeVar && e.toUpperCase().startsWith(`${faeVar}-`)) {
+        const field = e.slice(faeVar.length + 1).toUpperCase();
+        return faeRow?.[field] ?? '';
+      }
+      return this.evalExpr(e, ctx);
+    };
+
+    const orMatches = splitByKeywordTopLevel(whereStr, /\bOR\b/i);
+    const orParts = [];
+    let last = 0;
+    for (const m of orMatches) { orParts.push(whereStr.slice(last, m.index).trim()); last = m.index + m.length; }
+    orParts.push(whereStr.slice(last).trim());
+
+    const orFns = orParts.map(orPart => {
+      const andMatches = splitByKeywordTopLevel(orPart, /\bAND\b/i);
+      const andParts = [];
+      let aLast = 0;
+      for (const m of andMatches) { andParts.push(orPart.slice(aLast, m.index).trim()); aLast = m.index + m.length; }
+      andParts.push(orPart.slice(aLast).trim());
+
+      const andFns = andParts.map(cond => {
+        const c = cond.trim();
+        // col IN ( 'A', 'B' )
+        const mInList = c.match(/^([a-zA-Z0-9_]+)\s+IN\s*\(([\s\S]+)\)$/i);
+        if (mInList) {
+          const col = mInList[1].toUpperCase();
+          const vals = splitTopLevel(mInList[2], ',').map(v => String(resolveHost(v)));
+          return (row) => vals.includes(String(row[col] ?? ''));
+        }
+        // col IN @lt_range
+        const mInRng = c.match(/^([a-zA-Z0-9_]+)\s+IN\s+(@?[a-zA-Z0-9_-]+)$/i);
+        if (mInRng) {
+          const col = mInRng[1].toUpperCase();
+          const rng = resolveHost(mInRng[2]);
+          return (row) => matchRange(row[col], rng);
+        }
+        // col = @var / <> / < / <= / > / >=
+        const mOp = c.match(/^([a-zA-Z0-9_]+)\s*(=|<>|<=|>=|<|>)\s*([\s\S]+)$/);
+        if (mOp) {
+          const col = mOp[1].toUpperCase();
+          const op = mOp[2];
+          const rhsVal = resolveHost(mOp[3]);
+          return (row) => this._compare(row[col] ?? '', op, rhsVal);
+        }
+        return () => true;
+      });
+      return (row) => andFns.every(fn => fn(row));
+    });
+    return (row) => orFns.some(fn => fn(row));
+  }
+
+  /* =====================================================================
+     STANDARD SAP FUNCTION MODULES & READ REPORT
+     ===================================================================== */
+  _readReportLines(progName) {
+    const up = String(progName || '').toUpperCase().trim();
+    const res = this.db.select({
+      table: 'REPOSRC',
+      fields: ['SOURCE'],
+      single: true,
+      predicate: (r) => String(r.PROGNAME || '').toUpperCase() === up && String(r.VERSNO || '').toUpperCase() === 'ACTIVE',
+      sqlText: `READ REPORT ${up} (REPOSRC ACTIVE)`,
+    });
+    if (res.rows.length && res.rows[0].SOURCE !== undefined) {
+      return String(res.rows[0].SOURCE).split(/\r?\n/);
+    }
+    // Fallback: check live MODEL.oo in the loaded repository!
+    const stripped = up.replace(/=+CP$/, '');
+    const oo = this.model?.oo?.[stripped] || this.model?.oo?.[up];
+    if (oo?.fullSource) return oo.fullSource.split(/\r?\n/);
+    return [];
+  }
+
+  _execCallFunction(stmt, ctx) {
+    const mFm = stmt.match(/^CALL\s+FUNCTION\s+'([^']+)'([\s\S]*)$/i);
+    if (!mFm) return;
+    const fmName = mFm[1].toUpperCase();
+    const rest = mFm[2] || '';
+    const clauses = this._parseCallClauses(rest, ctx);
+
+    this.callTrace.push({ depth: this.callDepth, target: `FM:${fmName}`, status: 'OK', durationMs: 0.1 });
+
+    if (fmName === 'SVRS_GET_VERSION_DIRECTORY_46') {
+      const objname = String(clauses.EXPORTING.OBJNAME || '').toUpperCase();
+      const objtype = String(clauses.EXPORTING.OBJTYPE || '').toUpperCase();
+      const res = this.db.select({
+        table: 'VRSD',
+        fields: ['*'],
+        predicate: (r) => String(r.OBJNAME || '').toUpperCase() === objname && String(r.OBJTYPE || '').toUpperCase() === objtype,
+        sqlText: `SVRS_GET_VERSION_DIRECTORY_46 (${objtype} ${objname})`,
+      });
+      if (clauses.TABLES_TARGET.VERSION_LIST) {
+        this._writeLValue(clauses.TABLES_TARGET.VERSION_LIST, res.rows, ctx);
+      }
+      this.sy.SUBRC = res.rows.length > 0 ? 0 : 1;
+      return;
+    }
+
+    if (fmName === 'SVRS_GET_REPS_FROM_OBJECT') {
+      const objname = String(clauses.EXPORTING.OBJECT_NAME || '').toUpperCase();
+      const objtype = String(clauses.EXPORTING.OBJECT_TYPE || '').toUpperCase();
+      const versno = String(clauses.EXPORTING.VERSNO || '');
+      const progKey = objtype === 'CLSD' ? objname.padEnd(30, '=') + 'CP' : objname;
+      const res = this.db.select({
+        table: 'REPOSRC',
+        fields: ['SOURCE'],
+        single: true,
+        predicate: (r) => (String(r.PROGNAME || '').toUpperCase() === progKey || String(r.PROGNAME || '').toUpperCase() === objname) && String(r.VERSNO || '') === versno,
+        sqlText: `SVRS_GET_REPS_FROM_OBJECT (${objtype} ${objname} v${versno})`,
+      });
+      if (res.rows.length && clauses.TABLES_TARGET.REPOS_TAB) {
+        const lines = String(res.rows[0].SOURCE || '').split(/\r?\n/).map(line => ({ LINE: line }));
+        this._writeLValue(clauses.TABLES_TARGET.REPOS_TAB, lines, ctx);
+        this.sy.SUBRC = 0;
+      } else {
+        this.sy.SUBRC = 1;
+      }
+      return;
+    }
+
+    if (fmName === 'DDIF_TABL_GET') {
+      const tname = String(clauses.EXPORTING.NAME || '').toUpperCase();
+      const d = this.model?.ddic?.[tname];
+      if (d && (d.kind === 'TABL' || d.kind === 'STRU')) {
+        if (clauses.IMPORTING_TARGET.DD02V_WA) {
+          this._assignIntoTarget(clauses.IMPORTING_TARGET.DD02V_WA, { TABNAME: d.name, DDTEXT: d.description || '' }, ctx);
+        }
+        if (clauses.TABLES_TARGET.DD03P_TAB) {
+          const flds = (d.fields || []).map(f => ({
+            FIELDNAME: f.name, KEYFLAG: f.key ? 'X' : '', ROLLNAME: f.rollname || '', DATATYPE: f.datatype || '',
+          }));
+          this._writeLValue(clauses.TABLES_TARGET.DD03P_TAB, flds, ctx);
+        }
+        this.sy.SUBRC = 0;
+      } else {
+        this.sy.SUBRC = 1;
+      }
+      return;
+    }
+
+    if (fmName === 'BAL_LOG_CREATE') {
+      if (clauses.IMPORTING_TARGET.E_LOG_HANDLE) {
+        this._assignIntoTarget(clauses.IMPORTING_TARGET.E_LOG_HANDLE, `LOG_${Date.now()}`, ctx);
+      }
+      this.sy.SUBRC = 0;
+      return;
+    }
+
+    if (fmName === 'BAL_LOG_MSG_ADD_FREE_TEXT') {
+      this.logs.push({
+        msgty: clauses.EXPORTING.I_MSGTY || 'I',
+        message: String(clauses.EXPORTING.I_TEXT || ''),
+        source: 'BAL_LOG',
+      });
+      this.sy.SUBRC = 0;
+      return;
+    }
+
+    if (fmName === 'BAL_DB_SAVE') {
+      this.sy.SUBRC = 0;
+      return;
+    }
+
+    if (fmName === 'TMS_MGR_FORWARD_TR_REQUEST') {
+      this.logs.push({
+        msgty: 'S',
+        message: `STMS Forwarded ${clauses.EXPORTING.IV_REQUEST} to buffer ${clauses.EXPORTING.IV_TARGET} (client ${clauses.EXPORTING.IV_TARCLI || ''}).`,
+        source: 'STMS',
+      });
+      this.sy.SUBRC = 0;
+      return;
+    }
+
+    if (fmName === 'TMS_MGR_IMPORT_TR_REQUEST') {
+      const req = clauses.EXPORTING.IV_REQUEST;
+      const sys = clauses.EXPORTING.IV_SYSTEM;
+      const cli = clauses.EXPORTING.IV_CLIENT;
+      if (clauses.IMPORTING_TARGET.EV_TP_RET_CODE) {
+        this._assignIntoTarget(clauses.IMPORTING_TARGET.EV_TP_RET_CODE, 0, ctx);
+      }
+      if (clauses.IMPORTING_TARGET.ES_EXCEPTION) {
+        this._assignIntoTarget(clauses.IMPORTING_TARGET.ES_EXCEPTION, { TEXT: `Imported ${req} into ${sys}(${cli}) cleanly in HANA sandbox.` }, ctx);
+      }
+      this.logs.push({ msgty: 'S', message: `STMS Import of ${req} into ${sys}(${cli}) succeeded (tp RC=0).`, source: 'STMS' });
+      this.sy.SUBRC = 0;
+      return;
+    }
+
+    if (fmName === 'FUNCTION_INCLUDE_INFO') {
+      const fn = String(clauses.CHANGING.FUNCNAME || '').toUpperCase();
+      const res = this.db.select({ table: 'TFDIR', fields: ['PNAME', 'INCLUDE'], single: true, predicate: (r) => String(r.FUNCNAME || '').toUpperCase() === fn });
+      if (res.rows.length && clauses.CHANGING_TARGET.INCLUDE) {
+        const inc = `${String(res.rows[0].PNAME || '').slice(3)}U${res.rows[0].INCLUDE || ''}`;
+        this._writeLValue(clauses.CHANGING_TARGET.INCLUDE, inc, ctx);
+        this.sy.SUBRC = 0;
+      } else {
+        this.sy.SUBRC = 1;
+      }
+      return;
+    }
+
+    this.sy.SUBRC = 0;
+  }
+
+  _parseCallClauses(str, ctx) {
+    const out = { EXPORTING: {}, IMPORTING_TARGET: {}, CHANGING: {}, CHANGING_TARGET: {}, TABLES_TARGET: {}, RECEIVING_TARGET: '' };
+    const kws = splitByKeywordTopLevel(str, /\b(EXPORTING|IMPORTING|CHANGING|TABLES|RECEIVING|EXCEPTIONS)\b/i);
+    if (!kws.length) return out;
+
+    for (let i = 0; i < kws.length; i++) {
+      const sec = kws[i].text.toUpperCase();
+      const chunk = str.slice(kws[i].index + kws[i].length, i + 1 < kws.length ? kws[i + 1].index : str.length).trim();
+      if (sec === 'EXCEPTIONS') continue;
+      const pairs = this._parseNamedAssignments(chunk);
+      for (const [k, v] of pairs) {
+        if (sec === 'EXPORTING') out.EXPORTING[k] = this.evalExpr(v, ctx);
+        else if (sec === 'IMPORTING') out.IMPORTING_TARGET[k] = v;
+        else if (sec === 'CHANGING') { out.CHANGING[k] = this.evalExpr(v, ctx); out.CHANGING_TARGET[k] = v; }
+        else if (sec === 'TABLES') out.TABLES_TARGET[k] = v;
+        else if (sec === 'RECEIVING') out.RECEIVING_TARGET = v;
+      }
+    }
+    return out;
+  }
+
+  _parseNamedAssignments(str) {
+    // Splits `k1 = expr1 k2 = expr2` where expr may contain spaces, parens, strings, nested calls
+    const res = [];
+    const rx = /(?:^|[\s\n])([a-zA-Z_][a-zA-Z0-9_]*)\s*=(?![>=])/g;
+    const matches = [];
+    let depth = 0, sq = false, pipe = false, pipeBrace = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "'" && !pipe) { sq = !sq; continue; }
+      if (ch === '|' && !sq && (i === 0 || str[i - 1] !== '\\')) {
+        if (!pipe) { pipe = true; pipeBrace = 0; }
+        else if (pipeBrace === 0) { pipe = false; }
+        continue;
+      }
+      if (pipe) {
+        if (ch === '{' && str[i - 1] !== '\\') pipeBrace++;
+        else if (ch === '}' && str[i - 1] !== '\\' && pipeBrace > 0) pipeBrace--;
+        continue;
+      }
+      if (!sq) {
+        if (ch === '(' || ch === '[') depth++;
+        else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+        else if (depth === 0) {
+          rx.lastIndex = i;
+          const m = rx.exec(str);
+          if (m && m.index === i) {
+            matches.push({ key: m[1].toUpperCase(), start: i, valStart: i + m[0].length });
+          }
+        }
+      }
+    }
+    for (let i = 0; i < matches.length; i++) {
+      const end = i + 1 < matches.length ? matches[i + 1].start : str.length;
+      res.push([matches[i].key, str.slice(matches[i].valStart, end).trim()]);
+    }
+    return res;
+  }
+
+  /* =====================================================================
+     EXPRESSION & CONDITION EVALUATOR
+     ===================================================================== */
+  evalCondition(raw, ctx) {
+    const s = this._stripOuterParens(raw.trim());
+    if (!s) return false;
+
+    // OR
+    const orM = splitByKeywordTopLevel(s, /\bOR\b/i);
+    if (orM.length) {
+      let last = 0;
+      for (const m of orM) {
+        if (this.evalCondition(s.slice(last, m.index), ctx)) return true;
+        last = m.index + m.length;
+      }
+      return this.evalCondition(s.slice(last), ctx);
+    }
+
+    // AND
+    const andM = splitByKeywordTopLevel(s, /\bAND\b/i);
+    if (andM.length) {
+      let last = 0;
+      for (const m of andM) {
+        if (!this.evalCondition(s.slice(last, m.index), ctx)) return false;
+        last = m.index + m.length;
+      }
+      return this.evalCondition(s.slice(last), ctx);
+    }
+
+    // NOT
+    if (/^NOT\s+/i.test(s)) {
+      return !this.evalCondition(s.replace(/^NOT\s+/i, ''), ctx);
+    }
+
+    // IS [NOT] INITIAL / BOUND / SUPPLIED
+    const mIs = s.match(/^([\s\S]+?)\s+IS\s+(NOT\s+)?(INITIAL|BOUND|SUPPLIED)$/i);
+    if (mIs) {
+      const neg = Boolean(mIs[2]);
+      const pred = mIs[3].toUpperCase();
+      const lhsExpr = mIs[1].trim();
+      let res = false;
+      if (pred === 'SUPPLIED') {
+        res = ctx.supplied?.has(lhsExpr.toUpperCase()) || false;
+      } else {
+        const val = this.evalExpr(lhsExpr, ctx);
+        if (pred === 'INITIAL') res = isInitial(val);
+        else if (pred === 'BOUND') res = val !== null && val !== undefined && val !== '';
+      }
+      return neg ? !res : res;
+    }
+
+    // Comparison operators: =, <>, <=, >=, <, >, CS, NS, CP, NP
+    const cmpM = this._findTopLevelComparison(s);
+    if (cmpM) {
+      const lhs = this.evalExpr(s.slice(0, cmpM.index).trim(), ctx);
+      const rhs = this.evalExpr(s.slice(cmpM.index + cmpM.op.length).trim(), ctx);
+      return this._compare(lhs, cmpM.op.toUpperCase(), rhs);
+    }
+
+    // Truthy fallback (e.g. `line_exists(...)`)
+    const val = this.evalExpr(s, ctx);
+    return val === true || val === 'X' || (typeof val === 'number' && val !== 0);
+  }
+
+  _findTopLevelComparison(str) {
+    let depth = 0, sq = false, pipe = false, pipeBrace = 0;
+    const ops = ['<=', '>=', '<>', '=', '<', '>'];
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "'" && !pipe) { sq = !sq; continue; }
+      if (ch === '|' && !sq && (i === 0 || str[i - 1] !== '\\')) {
+        if (!pipe) { pipe = true; pipeBrace = 0; }
+        else if (pipeBrace === 0) { pipe = false; }
+        continue;
+      }
+      if (pipe) {
+        if (ch === '{' && str[i - 1] !== '\\') pipeBrace++;
+        else if (ch === '}' && str[i - 1] !== '\\' && pipeBrace > 0) pipeBrace--;
+        continue;
+      }
+      if (!sq) {
+        if (ch === '(' || ch === '[') depth++;
+        else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+        else if (depth === 0) {
+          // Skip `->` and `=>`
+          if ((ch === '-' || ch === '=') && str[i + 1] === '>') { i++; continue; }
+          for (const op of ops) {
+            if (str.startsWith(op, i)) return { index: i, op };
+          }
+          const kw = str.slice(i).match(/^(CS|NS|CP|NP)\b/i);
+          if (kw && (i === 0 || /\s/.test(str[i - 1])) && /\s/.test(str[i + kw[0].length] || ' ')) {
+            return { index: i, op: kw[1] };
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  _eq(a, b) {
+    if (typeof a === 'number' || typeof b === 'number') {
+      const na = Number(a), nb = Number(b);
+      if (!Number.isNaN(na) && !Number.isNaN(nb) && String(a).trim() !== '' && String(b).trim() !== '') {
+        return na === nb;
+      }
+    }
+    return String(a ?? '').trimEnd() === String(b ?? '').trimEnd();
+  }
+
+  _compare(a, op, b) {
+    if (op === '=') return this._eq(a, b);
+    if (op === '<>') return !this._eq(a, b);
+    if (op === 'CS') return String(a ?? '').toLowerCase().includes(String(b ?? '').toLowerCase());
+    if (op === 'NS') return !String(a ?? '').toLowerCase().includes(String(b ?? '').toLowerCase());
+    if (op === 'CP') return matchRange(a, [{ SIGN: 'I', OPTION: 'CP', LOW: b }]);
+    if (op === 'NP') return !matchRange(a, [{ SIGN: 'I', OPTION: 'CP', LOW: b }]);
+
+    const na = Number(a), nb = Number(b);
+    const useNum = typeof a === 'number' || typeof b === 'number' || (!Number.isNaN(na) && !Number.isNaN(nb) && String(a).trim() !== '' && String(b).trim() !== '');
+    const lv = useNum ? na : String(a ?? '');
+    const rv = useNum ? nb : String(b ?? '');
+    if (op === '<') return lv < rv;
+    if (op === '<=') return lv <= rv;
+    if (op === '>') return lv > rv;
+    if (op === '>=') return lv >= rv;
+    return false;
+  }
+
+  _stripOuterParens(s) {
+    while (s.startsWith('(') && findMatchingParen(s, 0) === s.length - 1) {
+      s = s.slice(1, -1).trim();
+    }
+    return s;
+  }
+
+  evalExpr(raw, ctx) {
+    const s = this._stripOuterParens(String(raw || '').trim());
+    if (!s) return '';
+
+    // 1. String concatenation `&&` (lowest precedence)
+    const concatParts = this._splitTopLevelOp(s, '&&');
+    if (concatParts.length > 1) {
+      return concatParts.map(p => String(this.evalExpr(p, ctx) ?? '')).join('');
+    }
+
+    // 2. Addition / Subtraction (+ / -) outside quotes/templates/parens (avoid splitting `a-b` struct fields!)
+    const addSplit = this._splitTopLevelArith(s, ['+', '-']);
+    if (addSplit) {
+      const lv = Number(this.evalExpr(addSplit.left, ctx) || 0);
+      const rv = Number(this.evalExpr(addSplit.right, ctx) || 0);
+      return addSplit.op === '+' ? lv + rv : lv - rv;
+    }
+
+    // 3. Multiplication / Division (* / /)
+    const mulSplit = this._splitTopLevelArith(s, ['*', '/']);
+    if (mulSplit) {
+      const lv = Number(this.evalExpr(mulSplit.left, ctx) || 0);
+      const rv = Number(this.evalExpr(mulSplit.right, ctx) || 0);
+      return mulSplit.op === '*' ? lv * rv : (rv !== 0 ? lv / rv : 0);
+    }
+
+    // 4. String template `|...|`
+    if (s.startsWith('|') && s.endsWith('|')) {
+      return this._evalStringTemplate(s.slice(1, -1), ctx);
+    }
+
+    // 5. Quoted string literal `'...'` or `` `...` ``
+    if ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith('`') && s.endsWith('`'))) {
+      return s.slice(1, -1).replace(/''/g, "'");
+    }
+
+    // 6. Number literal
+    if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
+
+    // 7. ABAP boolean constants
+    if (/^ABAP_TRUE$/i.test(s)) return 'X';
+    if (/^ABAP_FALSE$/i.test(s)) return '';
+
+    // 8. Constructor expressions: VALUE / COND / SWITCH / CONV / CORRESPONDING / REDUCE / NEW
+    const mCtor = s.match(/^(VALUE|COND|SWITCH|CONV|CORRESPONDING|REDUCE|NEW)\s+([a-zA-Z0-9_\/#=>-]+)\s*\(([\s\S]*)\)$/i);
+    if (mCtor) {
+      const kw = mCtor[1].toUpperCase();
+      const type = mCtor[2].toUpperCase();
+      const inner = mCtor[3].trim();
+      if (kw === 'CONV') return this._evalConv(type, inner, ctx);
+      if (kw === 'COND') return this._evalCond(inner, ctx);
+      if (kw === 'SWITCH') return this._evalSwitch(inner, ctx);
+      if (kw === 'CORRESPONDING') return this._evalCorresponding(type, inner, ctx);
+      if (kw === 'REDUCE') return this._evalReduce(inner, ctx);
+      if (kw === 'NEW') return this._evalNew(type, inner, ctx);
+      if (kw === 'VALUE') return this._evalValue(type, inner, ctx);
+    }
+
+    // 9. Built-in functional calls & method calls: `foo( ... )`, `obj->meth( ... )`, `cls=>meth( ... )`
+    const openIdx = this._findTopLevelCallOpen(s);
+    if (openIdx > 0 && findMatchingParen(s, openIdx) === s.length - 1) {
+      const fnName = s.slice(0, openIdx).trim();
+      const argStr = s.slice(openIdx + 1, -1).trim();
+      const builtin = this._tryBuiltinFunc(fnName, argStr, ctx);
+      if (builtin !== undefined) return builtin;
+      return this._execCallExpression(s, ctx);
+    }
+
+    // 10. Static constant `CLS=>CONST`
+    const mConst = s.match(/^([a-zA-Z0-9_\/]+)=>([a-zA-Z0-9_-]+)$/);
+    if (mConst) {
+      const cls = mConst[1].toUpperCase();
+      const cname = mConst[2].toUpperCase();
+      if (this.constantsCache[cls] && this.constantsCache[cls][cname] !== undefined) {
+        return this.constantsCache[cls][cname];
+      }
+      return '';
+    }
+
+    // 11. Variable, structure field, object attribute, or table expression `itab[ ... ]`
+    return this._readLValue(s, ctx);
+  }
+
+  _splitTopLevelOp(str, op) {
+    const parts = [];
+    let cur = '', depth = 0, sq = false, pipe = false, pipeBrace = 0;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "'" && !pipe) { sq = !sq; cur += ch; continue; }
+      if (ch === '|' && !sq && (i === 0 || str[i - 1] !== '\\')) {
+        if (!pipe) { pipe = true; pipeBrace = 0; }
+        else if (pipeBrace === 0) { pipe = false; }
+        cur += ch; continue;
+      }
+      if (pipe) {
+        if (ch === '{' && str[i - 1] !== '\\') pipeBrace++;
+        else if (ch === '}' && str[i - 1] !== '\\' && pipeBrace > 0) pipeBrace--;
+        cur += ch; continue;
+      }
+      if (!sq) {
+        if (ch === '(' || ch === '[') depth++;
+        else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+        else if (depth === 0 && str.startsWith(op, i)) {
+          parts.push(cur.trim());
+          cur = '';
+          i += op.length - 1;
+          continue;
+        }
+      }
+      cur += ch;
+    }
+    if (cur.trim()) parts.push(cur.trim());
+    return parts;
+  }
+
+  _splitTopLevelArith(str, ops) {
+    // Scan right-to-left for left-associative arithmetic; require whitespace around +/- so `ls_a-field` isn't split!
+    let depth = 0, sq = false, pipe = false, pipeBrace = 0;
+    let lastMatch = null;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "'" && !pipe) { sq = !sq; continue; }
+      if (ch === '|' && !sq && (i === 0 || str[i - 1] !== '\\')) {
+        if (!pipe) { pipe = true; pipeBrace = 0; }
+        else if (pipeBrace === 0) { pipe = false; }
+        continue;
+      }
+      if (pipe) {
+        if (ch === '{' && str[i - 1] !== '\\') pipeBrace++;
+        else if (ch === '}' && str[i - 1] !== '\\' && pipeBrace > 0) pipeBrace--;
+        continue;
+      }
+      if (!sq) {
+        if (ch === '(' || ch === '[') depth++;
+        else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+        else if (depth === 0 && ops.includes(ch)) {
+          const prev = str[i - 1] || '';
+          const next = str[i + 1] || '';
+          if (/\s/.test(prev) && /\s/.test(next)) {
+            lastMatch = { op: ch, left: str.slice(0, i).trim(), right: str.slice(i + 1).trim() };
+          }
+        }
+      }
+    }
+    return lastMatch;
+  }
+
+  _findTopLevelCallOpen(str) {
+    let sq = false, pipe = false;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "'" && !pipe) { sq = !sq; continue; }
+      if (ch === '|' && !sq) { pipe = !pipe; continue; }
+      if (!sq && !pipe && ch === '(') {
+        const prefix = str.slice(0, i).trim();
+        if (/^[a-zA-Z_\/][a-zA-Z0-9_\/~>=-]*$/.test(prefix)) return i;
+        return -1;
+      }
+    }
+    return -1;
+  }
+
+  _evalStringTemplate(tpl, ctx) {
+    let out = '';
+    for (let i = 0; i < tpl.length; i++) {
+      const ch = tpl[i];
+      if (ch === '\\' && i + 1 < tpl.length) {
+        const nxt = tpl[i + 1];
+        if (nxt === 'n') { out += '\n'; i++; continue; }
+        if (nxt === 't') { out += '\t'; i++; continue; }
+        if (nxt === 'r') { out += '\r'; i++; continue; }
+        out += nxt; i++; continue;
+      }
+      if (ch === '{') {
+        const close = findMatchingParen(tpl, i, '{', '}');
+        if (close > i) {
+          let inner = tpl.slice(i + 1, close).trim();
+          let fmt = '';
+          const mFmt = inner.match(/^([\s\S]+?)\s+(DATE\s*=\s*ISO|TIME\s*=\s*ISO|CASE\s*=\s*LOWER|CASE\s*=\s*UPPER)$/i);
+          if (mFmt) { inner = mFmt[1].trim(); fmt = mFmt[2].toUpperCase().replace(/\s+/g, ''); }
+          let val = String(this.evalExpr(inner, ctx) ?? '');
+          if (fmt === 'DATE=ISO' && /^\d{8}$/.test(val)) val = `${val.slice(0, 4)}-${val.slice(4, 6)}-${val.slice(6, 8)}`;
+          else if (fmt === 'TIME=ISO' && /^\d{6}$/.test(val)) val = `${val.slice(0, 2)}:${val.slice(2, 4)}:${val.slice(4, 6)}`;
+          else if (fmt === 'CASE=LOWER') val = val.toLowerCase();
+          else if (fmt === 'CASE=UPPER') val = val.toUpperCase();
+          out += val;
+          i = close;
+          continue;
+        }
+      }
+      out += ch;
+    }
+    return out;
+  }
+
+  _evalConv(type, inner, ctx) {
+    const val = this.evalExpr(inner, ctx);
+    const def = this.defaultValueForType(type);
+    if (typeof def === 'number') return Number(val || 0);
+    if (typeof def === 'string') return String(val ?? '');
+    return val;
+  }
+
+  _evalCond(inner, ctx) {
+    const kws = splitByKeywordTopLevel(inner, /\b(WHEN|THEN|ELSE)\b/i);
+    for (let i = 0; i < kws.length; i++) {
+      const kw = kws[i].text.toUpperCase();
+      if (kw === 'WHEN') {
+        const thenKw = kws[i + 1];
+        if (!thenKw || thenKw.text.toUpperCase() !== 'THEN') break;
+        const condStr = inner.slice(kws[i].index + kws[i].length, thenKw.index).trim();
+        const valEnd = i + 2 < kws.length ? kws[i + 2].index : inner.length;
+        const valStr = inner.slice(thenKw.index + thenKw.length, valEnd).trim();
+        if (this.evalCondition(condStr, ctx)) return this.evalExpr(valStr, ctx);
+        i++; // skip THEN
+      } else if (kw === 'ELSE') {
+        const valStr = inner.slice(kws[i].index + kws[i].length).trim();
+        return this.evalExpr(valStr, ctx);
+      }
+    }
+    return '';
+  }
+
+  _evalSwitch(inner, ctx) {
+    const kws = splitByKeywordTopLevel(inner, /\b(WHEN|THEN|ELSE)\b/i);
+    if (!kws.length) return '';
+    const targetVal = this.evalExpr(inner.slice(0, kws[0].index).trim(), ctx);
+    for (let i = 0; i < kws.length; i++) {
+      const kw = kws[i].text.toUpperCase();
+      if (kw === 'WHEN') {
+        const thenKw = kws[i + 1];
+        if (!thenKw) break;
+        const whenStr = inner.slice(kws[i].index + kws[i].length, thenKw.index).trim();
+        const valEnd = i + 2 < kws.length ? kws[i + 2].index : inner.length;
+        const valStr = inner.slice(thenKw.index + thenKw.length, valEnd).trim();
+        const orMatches = splitByKeywordTopLevel(whenStr, /\bOR\b/i);
+        const alts = [];
+        let last = 0;
+        for (const m of orMatches) { alts.push(whenStr.slice(last, m.index).trim()); last = m.index + m.length; }
+        alts.push(whenStr.slice(last).trim());
+        if (alts.some(a => this._eq(targetVal, this.evalExpr(a, ctx)))) {
+          return this.evalExpr(valStr, ctx);
+        }
+        i++;
+      } else if (kw === 'ELSE') {
+        return this.evalExpr(inner.slice(kws[i].index + kws[i].length).trim(), ctx);
+      }
+    }
+    return '';
+  }
+
+  _evalCorresponding(type, inner, ctx) {
+    const src = this.evalExpr(inner, ctx);
+    const target = this.defaultValueForType(type);
+    if (src && typeof src === 'object' && target && typeof target === 'object') {
+      const keys = Object.keys(target);
+      if (keys.length) {
+        for (const k of keys) if (src[k] !== undefined) target[k] = deepClone(src[k]);
+        return target;
+      }
+      return deepClone(src);
+    }
+    return deepClone(src);
+  }
+
+  _evalReduce(inner, ctx) {
+    // REDUCE i( INIT lv_sum = 0 FOR ls_d IN rs_diff-objects NEXT lv_sum = lv_sum + ls_d-added_count )
+    const m = inner.match(/^INIT\s+([a-zA-Z0-9_]+)\s*=\s*([\s\S]+?)\s+FOR\s+([a-zA-Z0-9_]+)\s+IN\s+([\s\S]+?)\s+NEXT\s+([a-zA-Z0-9_]+)\s*=\s*([\s\S]+)$/i);
+    if (!m) return 0;
+    const accVar = m[1].toUpperCase();
+    const loopVar = m[3].toUpperCase();
+    const itab = this.evalExpr(m[4].trim(), ctx);
+    const nextExpr = m[6].trim();
+    const subCtx = { ...ctx, locals: { ...ctx.locals } };
+    subCtx.locals[accVar] = this.evalExpr(m[2].trim(), subCtx);
+    if (Array.isArray(itab)) {
+      for (const row of itab) {
+        subCtx.locals[loopVar] = row;
+        subCtx.locals[accVar] = this.evalExpr(nextExpr, subCtx);
+      }
+    }
+    return subCtx.locals[accVar];
+  }
+
+  _evalNew(className, inner, ctx) {
+    const args = this._parseCallArgs(inner, ctx);
+    return this.instantiateClass(className, args.values);
+  }
+
+  _evalValue(type, inner, ctx) {
+    if (!inner) return this.defaultValueForType(type);
+
+    // 1. Optional table expression: `VALUE #( itab[ 1 ]-field OPTIONAL )`
+    const mOpt = inner.match(/^([\s\S]+?)\s+OPTIONAL$/i);
+    if (mOpt) {
+      try {
+        const val = this.evalExpr(mOpt[1].trim(), ctx);
+        return val === undefined ? '' : val;
+      } catch {
+        return '';
+      }
+    }
+
+    // 2. FOR comprehension: `FOR ls IN itab [INDEX INTO idx] ( ... )` or `FOR lv = 1 UNTIL cond ( ... )`
+    if (/^FOR\s+/i.test(inner)) {
+      return this._evalForComprehension(inner, ctx);
+    }
+
+    // 3. Table construction: starts with `BASE ...` or `( ... )`
+    if (/^BASE\s+/i.test(inner) || inner.startsWith('(')) {
+      const result = [];
+      let rest = inner;
+      if (/^BASE\s+/i.test(rest)) {
+        const firstParen = rest.indexOf('(');
+        const baseExpr = firstParen >= 0 ? rest.slice(4, firstParen).trim() : rest.slice(4).trim();
+        const baseVal = this.evalExpr(baseExpr, ctx);
+        if (Array.isArray(baseVal)) result.push(...deepClone(baseVal));
+        rest = firstParen >= 0 ? rest.slice(firstParen).trim() : '';
+      }
+      // Extract sequential top-level `( ... )` row groups
+      let i = 0;
+      while (i < rest.length) {
+        while (i < rest.length && /\s/.test(rest[i])) i++;
+        if (rest[i] !== '(') break;
+        const close = findMatchingParen(rest, i);
+        if (close < 0) break;
+        const rowInner = rest.slice(i + 1, close).trim();
+        if (/^LINES\s+OF\s+/i.test(rowInner)) {
+          const sub = this.evalExpr(rowInner.replace(/^LINES\s+OF\s+/i, '').trim(), ctx);
+          if (Array.isArray(sub)) result.push(...deepClone(sub));
+        } else {
+          const pairs = this._parseNamedAssignments(rowInner);
+          if (pairs.length > 0 && !rowInner.startsWith('|') && !rowInner.startsWith("'")) {
+            const obj = {};
+            for (const [k, v] of pairs) obj[k] = this.evalExpr(v, ctx);
+            result.push(obj);
+          } else {
+            result.push(this.evalExpr(rowInner, ctx));
+          }
+        }
+        i = close + 1;
+      }
+      return result;
+    }
+
+    // 4. Structure construction: `VALUE zts_foo( a = 1 b = 'X' )`
+    const def = this.defaultValueForType(type);
+    const obj = (def && typeof def === 'object' && !Array.isArray(def)) ? { ...def } : {};
+    for (const [k, v] of this._parseNamedAssignments(inner)) {
+      obj[k] = this.evalExpr(v, ctx);
+    }
+    return obj;
+  }
+
+  _evalForComprehension(inner, ctx) {
+    const lastOpen = this._findLastTopLevelOpenParen(inner);
+    if (lastOpen < 0) return [];
+    const header = inner.slice(0, lastOpen).trim();
+    const rowExpr = inner.slice(lastOpen + 1, inner.lastIndexOf(')')).trim();
+
+    // Numeric FOR: `FOR lv_k = 1 UNTIL lv_k > expr ( body )`
+    const mNum = header.match(/^FOR\s+([a-zA-Z0-9_]+)\s*=\s*([\s\S]+?)\s+UNTIL\s+([\s\S]+)$/i);
+    if (mNum) {
+      const v = mNum[1].toUpperCase();
+      const subCtx = { ...ctx, locals: { ...ctx.locals } };
+      subCtx.locals[v] = Number(this.evalExpr(mNum[2].trim(), subCtx));
+      const out = [];
+      while (!this.evalCondition(mNum[3].trim(), subCtx)) {
+        if (++this.steps > MAX_STEPS) throw new Error('FOR UNTIL comprehension exceeded step limit.');
+        out.push(this._evalRowExpr(rowExpr, subCtx));
+        subCtx.locals[v]++;
+      }
+      return out;
+    }
+
+    // Table FOR: `FOR ls_x IN itab [INDEX INTO lv_i] ( body )`
+    const mIn = header.match(/^FOR\s+([a-zA-Z0-9_]+)\s+IN\s+([\s\S]+?)(?:\s+INDEX\s+INTO\s+([a-zA-Z0-9_]+))?$/i);
+    if (!mIn) return [];
+    const loopVar = mIn[1].toUpperCase();
+    const itab = this.evalExpr(mIn[2].trim(), ctx);
+    const idxVar = mIn[3]?.toUpperCase();
+    const subCtx = { ...ctx, locals: { ...ctx.locals } };
+    const out = [];
+    if (Array.isArray(itab)) {
+      for (let i = 0; i < itab.length; i++) {
+        subCtx.locals[loopVar] = itab[i];
+        if (idxVar) subCtx.locals[idxVar] = i + 1;
+        out.push(this._evalRowExpr(rowExpr, subCtx));
+      }
+    }
+    return out;
+  }
+
+  _evalRowExpr(rowInner, ctx) {
+    const pairs = this._parseNamedAssignments(rowInner);
+    if (pairs.length > 0 && !rowInner.startsWith('|') && !rowInner.startsWith("'") && !/^[a-zA-Z_][a-zA-Z0-9_]*\s*\(/.test(rowInner)) {
+      const obj = {};
+      for (const [k, v] of pairs) obj[k] = this.evalExpr(v, ctx);
+      return obj;
+    }
+    return this.evalExpr(rowInner, ctx);
+  }
+
+  _findLastTopLevelOpenParen(str) {
+    let depth = 0, sq = false, pipe = false, pipeBrace = 0, lastOpen = -1;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str[i];
+      if (ch === "'" && !pipe) { sq = !sq; continue; }
+      if (ch === '|' && !sq && (i === 0 || str[i - 1] !== '\\')) {
+        if (!pipe) { pipe = true; pipeBrace = 0; }
+        else if (pipeBrace === 0) { pipe = false; }
+        continue;
+      }
+      if (pipe) {
+        if (ch === '{' && str[i - 1] !== '\\') pipeBrace++;
+        else if (ch === '}' && str[i - 1] !== '\\' && pipeBrace > 0) pipeBrace--;
+        continue;
+      }
+      if (!sq) {
+        if (ch === '(') { if (depth === 0) lastOpen = i; depth++; }
+        else if (ch === ')') depth = Math.max(0, depth - 1);
+      }
+    }
+    return lastOpen;
+  }
+
+  /* =====================================================================
+     BUILT-IN ABAP FUNCTIONS
+     ===================================================================== */
+  _tryBuiltinFunc(fnName, argStr, ctx) {
+    const fn = fnName.toUpperCase();
+    if (fn === 'XSDBOOL') return toAbapBool(this.evalCondition(argStr, ctx));
+    if (fn === 'LINES') {
+      const v = this.evalExpr(argStr, ctx);
+      return Array.isArray(v) ? v.length : 0;
+    }
+    if (fn === 'STRLEN') return String(this.evalExpr(argStr, ctx) ?? '').length;
+    if (fn === 'TO_LOWER') return String(this.evalExpr(argStr, ctx) ?? '').toLowerCase();
+    if (fn === 'TO_UPPER') return String(this.evalExpr(argStr, ctx) ?? '').toUpperCase();
+    if (fn === 'CONDENSE') return String(this.evalExpr(argStr, ctx) ?? '').trim().replace(/\s+/g, ' ');
+    if (fn === 'LINE_EXISTS') {
+      try {
+        const val = this.evalExpr(argStr, ctx);
+        return val !== undefined;
+      } catch {
+        return false;
+      }
+    }
+    if (fn === 'NMIN' || fn === 'NMAX') {
+      const args = this._parseCallArgs(argStr, ctx).values;
+      const vals = Object.values(args).map(Number);
+      return fn === 'NMIN' ? Math.min(...vals) : Math.max(...vals);
+    }
+    if (fn === 'ROUND') {
+      const args = this._parseCallArgs(argStr, ctx).values;
+      const val = Number(args.VAL || 0);
+      const dec = Number(args.DEC || 0);
+      const f = Math.pow(10, dec);
+      return Math.round(val * f) / f;
+    }
+    if (fn === 'SUBSTRING') {
+      const args = this._parseCallArgs(argStr, ctx).values;
+      const s = String(args.VAL ?? '');
+      const off = Number(args.OFF || 0);
+      return args.LEN !== undefined ? s.slice(off, off + Number(args.LEN)) : s.slice(off);
+    }
+    if (fn === 'REPLACE') {
+      const args = this._parseCallArgs(argStr, ctx).values;
+      const s = String(args.VAL ?? '');
+      const rep = String(args.WITH ?? '');
+      const occ = args.OCC !== undefined ? Number(args.OCC) : 1;
+      if (args.REGEX !== undefined) {
+        const rx = new RegExp(String(args.REGEX), occ === 0 ? 'g' : '');
+        return s.replace(rx, rep);
+      }
+      if (args.SUB !== undefined) {
+        return occ === 0 ? s.split(String(args.SUB)).join(rep) : s.replace(String(args.SUB), rep);
+      }
+      return s;
+    }
+    if (fn === 'CONCAT_LINES_OF') {
+      const args = this._parseCallArgs(argStr, ctx).values;
+      const tbl = args.TABLE || [];
+      const sep = args.SEP !== undefined ? String(args.SEP) : '';
+      return Array.isArray(tbl) ? tbl.join(sep) : '';
+    }
+    return undefined;
+  }
+
+  /* =====================================================================
+     METHOD CALL DISPATCH
+     ===================================================================== */
+  _parseCallArgs(argStr, ctx) {
+    const trimmed = argStr.trim();
+    if (!trimmed) return { values: {}, supplied: new Set(), importingTargets: {}, changingTargets: {} };
+
+    // Explicit EXPORTING / IMPORTING / CHANGING clauses
+    if (/^(EXPORTING|IMPORTING|CHANGING|RECEIVING|EXCEPTIONS)\b/i.test(trimmed)) {
+      const c = this._parseCallClauses(trimmed, ctx);
+      const values = { ...c.EXPORTING, ...c.CHANGING };
+      return {
+        values,
+        supplied: new Set(Object.keys(values)),
+        importingTargets: c.IMPORTING_TARGET,
+        changingTargets: c.CHANGING_TARGET,
+      };
+    }
+
+    // Named parameters (`iv_a = 1 iv_b = 'X'`)
+    const pairs = this._parseNamedAssignments(trimmed);
+    if (pairs.length > 0 && !trimmed.startsWith("'") && !trimmed.startsWith('|')) {
+      const values = {};
+      for (const [k, v] of pairs) values[k] = this.evalExpr(v, ctx);
+      return { values, supplied: new Set(Object.keys(values)), importingTargets: {}, changingTargets: {} };
+    }
+
+    // Single unnamed positional argument
+    return { values: { __POS_0: this.evalExpr(trimmed, ctx) }, supplied: new Set(['__POS_0']), importingTargets: {}, changingTargets: {} };
+  }
+
+  _execCallExpression(expr, ctx) {
+    const openIdx = this._findTopLevelCallOpen(expr);
+    if (openIdx < 0) return undefined;
+    const closeIdx = findMatchingParen(expr, openIdx);
+    if (closeIdx < 0) return undefined;
+
+    const target = expr.slice(0, openIdx).trim();
+    const argStr = expr.slice(openIdx + 1, closeIdx).trim();
+    const parsedArgs = this._parseCallArgs(argStr, ctx);
+
+    let callCls = ctx.className;
+    let callMeth = target.toUpperCase();
+    let callInst = ctx.instance;
+
+    if (target.includes('=>')) {
+      const [c, m] = target.split('=>');
+      callCls = c.trim().toUpperCase();
+      callMeth = m.trim().toUpperCase();
+      callInst = null;
+    } else if (target.includes('->')) {
+      const parts = target.split('->');
+      const m = parts.pop().trim().toUpperCase();
+      const objExpr = parts.join('->').trim();
+      if (objExpr.toUpperCase() === 'SUPER') {
+        callCls = this.model?.oo?.[ctx.className]?.superclass || 'CX_STATIC_CHECK';
+        callMeth = m;
+        callInst = ctx.instance;
+      } else if (objExpr.toUpperCase() === 'ME') {
+        callCls = ctx.className;
+        callMeth = m;
+        callInst = ctx.instance;
+      } else {
+        const obj = this._readLValue(objExpr, ctx);
+        if (!obj || !obj.__abapObj) {
+          throw new Error(`Null object reference on ${objExpr}->${m}`);
+        }
+        callCls = obj.className;
+        callMeth = m;
+        callInst = obj;
+      }
+    }
+
+    const res = this._invokeMethod({
+      className: callCls,
+      methodName: callMeth,
+      instance: callInst,
+      args: parsedArgs.values,
+      suppliedSet: parsedArgs.supplied,
+    });
+
+    for (const [k, targetVar] of Object.entries(parsedArgs.importingTargets)) {
+      if (res.exporting[k] !== undefined) this._assignIntoTarget(targetVar, res.exporting[k], ctx);
+    }
+    for (const [k, targetVar] of Object.entries(parsedArgs.changingTargets)) {
+      if (res.changing[k] !== undefined) this._assignIntoTarget(targetVar, res.changing[k], ctx);
+    }
+
+    return res.returning;
+  }
+
+  /* =====================================================================
+     L-VALUE READ / WRITE (LOCALS, ATTRIBUTES, SY, STRUCTS, TABLE EXPRS)
+     ===================================================================== */
+  _readLValue(raw, ctx) {
+    const s = raw.trim();
+    if (!s) return '';
+
+    // Table expression: `itab[ idx ]` or `itab[ key = val ]-field`
+    const brOpen = s.indexOf('[');
+    if (brOpen > 0) {
+      const brClose = findMatchingParen(s, brOpen, '[', ']');
+      if (brClose > brOpen) {
+        const tbl = this._readLValue(s.slice(0, brOpen).trim(), ctx);
+        const keySpec = s.slice(brOpen + 1, brClose).trim();
+        const tail = s.slice(brClose + 1).trim();
+        if (!Array.isArray(tbl)) return undefined;
+
+        let item;
+        const pairs = this._parseNamedAssignments(keySpec);
+        if (pairs.length > 0) {
+          const criteria = pairs.map(([k, v]) => [k, this.evalExpr(v, ctx)]);
+          item = tbl.find(row => criteria.every(([k, v]) => {
+            const rv = k === 'TABLE_LINE' ? row : row?.[k];
+            return this._eq(rv, v);
+          }));
+        } else {
+          const idx = Number(this.evalExpr(keySpec, ctx)) - 1; // 1-based ABAP index
+          item = tbl[idx];
+        }
+        if (item === undefined) throw new Error(`CX_SY_ITAB_LINE_NOT_FOUND on ${s}`);
+        if (tail.startsWith('-')) {
+          return this._walkFields(item, tail.slice(1).split('-'));
+        }
+        return item;
+      }
+    }
+
+    // Object attribute chain: `lo_client->request`
+    if (s.includes('->')) {
+      const parts = s.split('->').map(p => p.trim());
+      let cur = parts[0].toUpperCase() === 'ME' ? ctx.instance : this._readLValue(parts[0], ctx);
+      for (let i = 1; i < parts.length; i++) {
+        if (!cur?.__abapObj) return undefined;
+        cur = cur.attrs[parts[i].toUpperCase()];
+      }
+      return cur;
+    }
+
+    // SY-* system fields
+    if (/^SY-/i.test(s)) {
+      return this.sy[s.slice(3).toUpperCase()];
+    }
+
+    // Local / Instance variable with optional `-field-sub`
+    const segs = s.split('-').map(p => p.trim().toUpperCase());
+    const rootName = segs[0];
+    let val;
+    if (rootName in ctx.locals) val = ctx.locals[rootName];
+    else if (ctx.instance && rootName in ctx.instance.attrs) val = ctx.instance.attrs[rootName];
+    else if (this.constantsCache[ctx.className] && rootName in this.constantsCache[ctx.className]) val = this.constantsCache[ctx.className][rootName];
+    else return undefined;
+
+    return segs.length > 1 ? this._walkFields(val, segs.slice(1)) : val;
+  }
+
+  _walkFields(obj, fields) {
+    let cur = obj;
+    for (const f of fields) {
+      if (cur === null || cur === undefined) return '';
+      cur = cur[f.toUpperCase()];
+    }
+    return cur;
+  }
+
+  _writeLValue(raw, value, ctx) {
+    const s = raw.trim();
+
+    // Table element write: `lt_dp[ lv_idx ] = val`
+    const brOpen = s.indexOf('[');
+    if (brOpen > 0) {
+      const brClose = findMatchingParen(s, brOpen, '[', ']');
+      if (brClose > brOpen) {
+        const tbl = this._readLValue(s.slice(0, brOpen).trim(), ctx);
+        const idx = Number(this.evalExpr(s.slice(brOpen + 1, brClose).trim(), ctx)) - 1;
+        const tail = s.slice(brClose + 1).trim();
+        if (Array.isArray(tbl) && idx >= 0) {
+          if (tail.startsWith('-')) {
+            if (!tbl[idx] || typeof tbl[idx] !== 'object') tbl[idx] = {};
+            this._setNestedField(tbl[idx], tail.slice(1).split('-').map(x => x.toUpperCase()), value);
+          } else {
+            tbl[idx] = value;
+          }
+        }
+        return;
+      }
+    }
+
+    // Object attribute write: `lo_client->propertytype_logon_popup = 0`
+    if (s.includes('->')) {
+      const parts = s.split('->').map(p => p.trim());
+      const attr = parts.pop().toUpperCase();
+      const obj = parts[0].toUpperCase() === 'ME' ? ctx.instance : this._readLValue(parts.join('->'), ctx);
+      if (obj?.__abapObj) obj.attrs[attr] = value;
+      return;
+    }
+
+    const segs = s.split('-').map(p => p.trim().toUpperCase());
+    const rootName = segs[0];
+    if (segs.length === 1) {
+      if (ctx.instance && rootName in ctx.instance.attrs && !(rootName in ctx.locals)) {
+        ctx.instance.attrs[rootName] = value;
+      } else {
+        ctx.locals[rootName] = value;
+      }
+      return;
+    }
+
+    let container = rootName in ctx.locals
+      ? ctx.locals[rootName]
+      : (ctx.instance && rootName in ctx.instance.attrs ? ctx.instance.attrs[rootName] : null);
+    if (!container || typeof container !== 'object') {
+      container = {};
+      ctx.locals[rootName] = container;
+    }
+    this._setNestedField(container, segs.slice(1), value);
+  }
+
+  _setNestedField(obj, segs, value) {
+    let cur = obj;
+    for (let i = 0; i < segs.length - 1; i++) {
+      if (!cur[segs[i]] || typeof cur[segs[i]] !== 'object') cur[segs[i]] = {};
+      cur = cur[segs[i]];
+    }
+    cur[segs[segs.length - 1]] = value;
+  }
+}
