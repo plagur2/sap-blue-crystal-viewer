@@ -2,9 +2,9 @@
 
 A standalone, zero-build **SAP GUI Blue Crystal** read-only ABAP browser that connects **live** to any compatible `abapGit` / VS Code ADT GitHub repository — no SAP GUI installation required.
 
-- **Live Site (GitHub Pages)**: https://plagur.github.io/sap-blue-crystal-viewer/
-- **Default Connected Repo**: `plagur/abap-ado-transport-sync` (`main`)
-- **Deep Link Any Repo**: `https://plagur.github.io/sap-blue-crystal-viewer/?repo=<owner>/<repo>&branch=<branch>`
+- **Live Site (GitHub Pages)**: https://plagur2.github.io/sap-blue-crystal-viewer/
+- **Default Connected Repo**: `plagur2/abap-ado-transport-sync` (`main`)
+- **Deep Link Any Repo**: `https://plagur2.github.io/sap-blue-crystal-viewer/?repo=<owner>/<repo>&branch=<branch>`
 
 ---
 

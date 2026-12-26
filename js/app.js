@@ -18,7 +18,7 @@ const RECENT_KEY = 'sap_bc_recent_repos_v1';
 const TOKEN_KEY = 'sap_bc_gh_token_v1';
 
 let MODEL = { oo: {}, ddic: {}, segw: [], fileMap: {} };
-let REPO_META = { owner: 'plagur', repo: 'abap-ado-transport-sync', branch: 'main', commitSha: '', fileCount: 0 };
+let REPO_META = { owner: 'plagur2', repo: 'abap-ado-transport-sync', branch: 'main', commitSha: '', fileCount: 0 };
 
 function createSession(tcode = 'SE24') {
   return {
@@ -63,10 +63,10 @@ const setStatus = (type, text) => { app.status = { type, text }; };
 
 function getInitialRepoConfig() {
   const p = new URLSearchParams(location.search);
-  const rawRepo = p.get('repo') || 'plagur/abap-ado-transport-sync';
+  const rawRepo = p.get('repo') || 'plagur2/abap-ado-transport-sync';
   const [owner, repo] = rawRepo.split('/');
   return {
-    owner: owner || 'plagur',
+    owner: owner || 'plagur2',
     repo: repo || 'abap-ado-transport-sync',
     branch: p.get('branch') || 'main',
     token: sessionStorage.getItem(TOKEN_KEY) || '',
