@@ -1,0 +1,12 @@
+{
+  "name": "sap-blue-crystal-viewer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "mkdir -p dist/js dist/css && cp index.html dist/ && npx esbuild js/app.js --bundle --minify --splitting --format=esm --outdir=dist/js && npx esbuild css/blue-crystal.css --minify --outfile=dist/css/blue-crystal.css"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}
