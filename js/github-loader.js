@@ -5,7 +5,7 @@
  */
 import { buildModelFromFileMap } from './abap-parser.js';
 
-const SUPPORTED_EXT_RX = /(\.(clas\.abap|clas\.xml|clas\.locals_def\.abap|clas\.locals_imp\.abap|clas\.testclasses\.abap|intf\.abap|intf\.xml|prog\.abap|prog\.xml|doma\.xml|dtel\.xml|tabl\.xml|ttyp\.xml|tabl\.asdbtab|stru\.asstruc|ddls\.asddls)|(^|\/)(sandbox\/hana-seed\.json|\.sap-sandbox\.json))$/i;
+const SUPPORTED_EXT_RX = /(\.(clas\.abap|clas\.xml|clas\.locals_def\.abap|clas\.locals_imp\.abap|clas\.testclasses\.abap|intf\.abap|intf\.xml|prog\.abap|prog\.xml|fugr\.xml|fugr\.[^/]+\.abap|msag\.xml|enhs\.xml|enho\.xml|doma\.xml|dtel\.xml|tabl\.xml|ttyp\.xml|tabl\.asdbtab|stru\.asstruc|ddls\.asddls)|(^|\/)(sandbox\/hana-seed\.json|\.sap-sandbox\.json))$/i;
 
 export async function loadGitHubRepo({ owner, repo, branch = 'main', token = '', onProgress = null }) {
   const headers = { Accept: 'application/vnd.github+json' };
