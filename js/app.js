@@ -5,6 +5,7 @@
 import { loadGitHubRepo } from './github-loader.js';
 import { buildModelFromFileMap } from './abap-parser.js';
 import { buildStarterTemplateFileMap } from './template-scaffold.js';
+import { generateNewSe80Object, addMethodToClassSource } from './object-creator.js';
 import {
   loadDrafts,
   saveDrafts,
@@ -783,7 +784,10 @@ function renderSe24() {
     const q = s.methodFilter.trim().toUpperCase();
     const list = obj.methods.filter(m => !q || m.name.includes(q) || (m.description || '').toUpperCase().includes(q));
     html += `<div class="row-between" style="margin-bottom:8px">
-      <input id="method-filter" type="text" class="sap-input" style="width:240px" value="${esc(s.methodFilter)}" placeholder="Filter methods..." />
+      <div class="row">
+        <input id="method-filter" type="text" class="sap-input" style="width:220px" value="${esc(s.methodFilter)}" placeholder="Filter methods..." />
+        ${obj.kind === 'CLAS' ? `<button id="btn-open-add-method" class="sap-btn-primary">+ Add Method</button>` : ''}
+      </div>
       <span class="muted">Double-click a method row to jump to its code · Click WU for Where-Used</span>
     </div>`;
     html += !list.length
@@ -1010,6 +1014,11 @@ function bindDynamicControls() {
   if (mf) mf.oninput = e => { s.methodFilter = e.target.value; render(); document.getElementById('method-filter')?.focus(); };
   const af = document.getElementById('attr-filter');
   if (af) af.oninput = e => { s.attrFilter = e.target.value; render(); document.getElementById('attr-filter')?.focus(); };
+  const btnAddM = document.getElementById('btn-open-add-method');
+  if (btnAddM) btnAddM.onclick = () => {
+    document.getElementById('add-method-modal').classList.remove('hidden');
+    document.getElementById('inp-meth-name').focus();
+  };
   const sig = document.getElementById('btn-toggle-sig');
   if (sig) sig.onclick = () => { s.showSignature = !s.showSignature; render(); };
 
@@ -1591,6 +1600,82 @@ document.getElementById('sidebar-filter').oninput = e => { cur().sidebarFilter =
 document.getElementById('quick-jump').onchange = e => {
   const u = e.target.value;
   applyNavigationResult({ action: 'goto', targetKind: MODEL.oo[u] ? 'OO_OBJ' : 'DDIC', objectName: u, ddicName: u });
+};
+
+// Create SE80 Object Modal & Add Method Modal
+const createObjModal = document.getElementById('create-obj-modal');
+document.getElementById('btn-create-obj').onclick = () => {
+  createObjModal.classList.remove('hidden');
+  document.getElementById('inp-new-name').focus();
+};
+document.getElementById('btn-close-create-obj').onclick = () => createObjModal.classList.add('hidden');
+document.getElementById('btn-cancel-create-obj').onclick = () => createObjModal.classList.add('hidden');
+document.getElementById('create-obj-form').onsubmit = e => {
+  e.preventDefault();
+  try {
+    const kind = document.getElementById('inp-new-kind').value;
+    const name = document.getElementById('inp-new-name').value.trim().toUpperCase();
+    const pkg = document.getElementById('inp-new-pkg').value.trim();
+    const description = document.getElementById('inp-new-desc').value.trim();
+    const fieldsSpec = document.getElementById('inp-new-fields').value.trim();
+    const newFiles = generateNewSe80Object({ kind, name, pkg, description, fieldsSpec });
+    Object.assign(DIRTY_FILES, newFiles);
+    rebuildModelWithDirtyFiles();
+    // Auto-register newly created SE11 Transparent Table in local HanaDB!
+    if (kind === 'TABL' && MODEL.ddic[name]) {
+      const d = MODEL.ddic[name];
+      DB.tables[name] = {
+        name,
+        description: d.description || name,
+        keys: (d.fields || []).filter(f => f.key).map(f => f.name.toUpperCase()),
+        columns: (d.fields || []).map(f => f.name.toUpperCase()),
+        rows: [],
+      };
+      DB.persist();
+    }
+    createObjModal.classList.add('hidden');
+    if (MODEL.oo[name]) {
+      cur().tcode = 'SE24'; cur().objectName = name; cur().viewMode = 'source'; cur().activeMethod = null; cur().editMode = true;
+    } else if (MODEL.ddic[name]) {
+      cur().tcode = 'SE11'; cur().ddicName = name; cur().ddicTab = 'Fields';
+    }
+    setStatus('success', `Created ${kind} ${name} (${Object.keys(newFiles).length} file(s)) — edit, test with F8, or Sync to GitHub.`);
+    render();
+  } catch (err) {
+    setStatus('error', err.message);
+    renderStatusBar();
+  }
+};
+
+const addMethodModal = document.getElementById('add-method-modal');
+document.getElementById('btn-close-add-method').onclick = () => addMethodModal.classList.add('hidden');
+document.getElementById('btn-cancel-add-method').onclick = () => addMethodModal.classList.add('hidden');
+document.getElementById('add-method-form').onsubmit = e => {
+  e.preventDefault();
+  try {
+    const obj = MODEL.oo[cur().objectName];
+    if (!obj || obj.kind !== 'CLAS') return;
+    const filePath = obj.files[0];
+    const methodName = document.getElementById('inp-meth-name').value.trim();
+    const updated = addMethodToClassSource(MODEL.fileMap[filePath] || obj.fullSource, {
+      methodName,
+      level: document.getElementById('inp-meth-level').value,
+      visibility: document.getElementById('inp-meth-vis').value,
+      paramsSpec: document.getElementById('inp-meth-params').value,
+      raising: document.getElementById('inp-meth-raising').value,
+    });
+    DIRTY_FILES[filePath] = updated;
+    rebuildModelWithDirtyFiles();
+    addMethodModal.classList.add('hidden');
+    cur().activeMethod = methodName.toUpperCase();
+    cur().viewMode = 'form';
+    cur().editMode = true;
+    setStatus('success', `Added method ${methodName.toUpperCase()} to ${obj.name} — ready to implement & run (F8).`);
+    render();
+  } catch (err) {
+    setStatus('error', err.message);
+    renderStatusBar();
+  }
 };
 
 // Connect Repo Modal
