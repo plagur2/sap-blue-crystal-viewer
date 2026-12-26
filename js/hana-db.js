@@ -76,6 +76,7 @@ export class HanaDB {
     this.storageKey = storageKey;
     this.tables = {};       // TABNAME -> { name, keys, columns, description, rows }
     this.mockHttp = null;
+    this.mockFunctionModules = {};
     this.system = { sysid: 'DEV', mandt: '100', uname: 'DEVELOPER', langu: 'E' };
     this.scenarios = [];
     this.sqlTrace = [];
@@ -91,6 +92,10 @@ export class HanaDB {
     this.system = { sysid: 'DEV', mandt: '100', uname: 'DEVELOPER', langu: 'E', ...(this.seed?.system || {}) };
     this.scenarios = deepClone(this.seed?.scenarios || []);
     this.mockHttp = this.seed?.mockHttp ? deepClone(this.seed.mockHttp) : { type: 'generic', repositories: [], pullRequests: [], routes: [] };
+    this.mockFunctionModules = {};
+    for (const [k, v] of Object.entries(this.seed?.mockFunctionModules || {})) {
+      this.mockFunctionModules[k.toUpperCase()] = deepClone(v);
+    }
 
     // 1. Register SE11 transparent tables from MODEL.ddic
     if (this.model?.ddic) {
@@ -486,6 +491,70 @@ export class HanaDB {
       return (row) => andFns.every(fn => fn(row));
     });
     return (row) => orFns.some(fn => fn(row));
+  }
+
+  /**
+   * Executes a declarative mock FM from the connected repo's `sandbox/hana-seed.json`.
+   * Returns null if no declarative mock is configured for `fmName`.
+   */
+  executeMockFunctionModule(fmName, expArgs = {}) {
+    const def = this.mockFunctionModules[String(fmName || '').toUpperCase()];
+    if (!def) return null;
+
+    const subst = (val) => {
+      if (typeof val === 'string') {
+        return val.replace(/\$([A-Z0-9_]+)/gi, (_, k) => String(expArgs[k.toUpperCase()] ?? ''));
+      }
+      if (Array.isArray(val)) return val.map(subst);
+      if (val && typeof val === 'object') {
+        const out = {};
+        for (const [k, v] of Object.entries(val)) out[k.toUpperCase()] = subst(v);
+        return out;
+      }
+      return val;
+    };
+
+    const result = {
+      subrc: def.subrc !== undefined ? def.subrc : 0,
+      importing: subst(def.importing || {}),
+      changing: subst(def.changing || {}),
+      tables: subst(def.tables || {}),
+      log: def.log ? subst(def.log) : null,
+    };
+
+    if (def.queryTable) {
+      const qt = def.queryTable;
+      const matchSpec = {};
+      for (const [col, expr] of Object.entries(qt.match || {})) {
+        matchSpec[col.toUpperCase()] = String(subst(expr)).toUpperCase();
+      }
+      const altCls = qt.altClassPoolOnObjType && String(expArgs.OBJECT_TYPE || '').toUpperCase() === qt.altClassPoolOnObjType;
+      const res = this.select({
+        table: qt.table,
+        fields: ['*'],
+        predicate: (r) => Object.entries(matchSpec).every(([col, expected]) => {
+          const rv = String(r[col] ?? '').toUpperCase();
+          if (rv === expected) return true;
+          if (altCls && col === 'PROGNAME' && rv === expected.padEnd(30, '=') + 'CP') return true;
+          return false;
+        }),
+        sqlText: `MOCK FM ${fmName} -> SELECT * FROM ${qt.table}`,
+      });
+      if (res.rows.length === 0) {
+        result.subrc = 1;
+      } else if (qt.splitField && qt.targetTable) {
+        const lines = String(res.rows[0][qt.splitField.toUpperCase()] || '').split(/\r?\n/);
+        result.tables[qt.targetTable.toUpperCase()] = qt.mapLineTo
+          ? lines.map(line => ({ [qt.mapLineTo.toUpperCase()]: line }))
+          : lines;
+        result.subrc = 0;
+      } else if (qt.targetTable) {
+        result.tables[qt.targetTable.toUpperCase()] = res.rows;
+        result.subrc = 0;
+      }
+    }
+
+    return result;
   }
 
   /* =====================================================================
