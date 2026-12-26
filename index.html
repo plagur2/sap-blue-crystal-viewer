@@ -106,7 +106,10 @@
       </label>
       <div id="recent-repos-wrap" class="stack" style="gap:4px"></div>
       <div class="row-between" style="padding-top:6px;border-top:1px solid var(--border)">
-        <span class="muted">Tip: Share links via <code>?repo=owner/repo&amp;branch=main</code></span>
+        <div class="row">
+          <button type="button" id="btn-load-template" class="sap-btn" title="Bootstrap a fresh ABAP starter project in-browser (syncable to GitHub)">&#10024; Load Starter Template</button>
+          <a href="https://github.com/plagur2/abap-viewer-starter-template" target="_blank" rel="noopener" class="link-btn" style="font-size:11px">GitHub Template Repo</a>
+        </div>
         <div class="row">
           <button type="button" id="btn-cancel-modal" class="sap-btn">Cancel</button>
           <button type="submit" class="sap-btn-primary">Connect &amp; Load Live</button>
