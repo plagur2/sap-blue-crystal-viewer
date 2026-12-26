@@ -23,6 +23,7 @@ import {
 import { esc, renderAbapEditor, computeFoldRanges } from './editor.js';
 import { HanaDB } from './hana-db.js';
 import { renderSe24TestRunner, renderSe16n } from './runner-ui.js';
+import { renderDebuggerView } from './debugger-ui.js';
 import {
   renderSe38,
   renderSe37,
@@ -99,6 +100,9 @@ const app = {
   activeIdx: 0,
   status: { type: 'info', text: 'Connecting to GitHub...' },
   dock: { open: false, title: '', subtitle: '', hits: [] },
+  breakpoints: new Set(),
+  debugArmed: false,
+  debugSession: null,
 };
 
 const cur = () => app.sessions[app.activeIdx];
@@ -177,6 +181,13 @@ function executeCommand(rawInput) {
 
   const s = cur();
   const isInsideTx = s.tcode !== 'SESSION_MANAGER';
+
+  if (cmd === '/H') {
+    app.debugArmed = !app.debugArmed;
+    setStatus('success', app.debugArmed ? 'Debugging switched on (/h) — next F8 run will open the ABAP Debugger.' : 'Debugging switched off.');
+    renderStatusBar();
+    return;
+  }
 
   if (cmd === '/I') {
     if (app.sessions.length > 1) {
@@ -655,6 +666,11 @@ function renderSe24() {
   const obj = MODEL.oo[s.objectName];
   if (!obj) return `<div class="sap-panel sap-panel-pad muted">Connect a compatible ABAP GitHub repository to browse classes in SE24.</div>`;
 
+  // Inside SE24 Interactive Debugger (Desktop 3)
+  if (s.viewMode === 'debugger') {
+    return renderDebuggerView({ model: MODEL, debugSession: app.debugSession, breakpoints: app.breakpoints });
+  }
+
   // Inside SE24 F8 Test Runner
   if (s.viewMode === 'runner') {
     return renderSe24TestRunner({ model: MODEL, db: DB, runtime: RUNTIME, session: s, runnerState: s.runner });
@@ -699,6 +715,7 @@ function renderSe24() {
         findOpen: s.findOpen,
         findQuery: s.findQuery,
         findCount: findCnt,
+        breakpoints: new Set([...app.breakpoints].filter(k => k.startsWith(`${obj.name}|${m.name}|`)).map(k => Number(k.split('|')[2]))),
       })}
     </div>`;
   }
@@ -1210,6 +1227,17 @@ function bindDynamicControls() {
     render();
   };
 
+  const btnDbgF5 = document.getElementById('btn-dbg-f5');
+  if (btnDbgF5) btnDbgF5.onclick = () => { app.debugSession?.stepInto(); render(); };
+  const btnDbgF6 = document.getElementById('btn-dbg-f6');
+  if (btnDbgF6) btnDbgF6.onclick = () => { app.debugSession?.stepOver(); render(); };
+  const btnDbgF7 = document.getElementById('btn-dbg-f7');
+  if (btnDbgF7) btnDbgF7.onclick = () => { app.debugSession?.stepReturn(); render(); };
+  const btnDbgF8 = document.getElementById('btn-dbg-f8');
+  if (btnDbgF8) btnDbgF8.onclick = () => { app.debugSession?.continueRun(); render(); };
+  const btnDbgStop = document.getElementById('btn-dbg-stop');
+  if (btnDbgStop) btnDbgStop.onclick = () => { app.debugSession = null; s.viewMode = 'runner'; setStatus('info', 'Exited ABAP Debugger.'); render(); };
+
   const btnSaveEdit = document.getElementById('btn-save-edit');
   if (btnSaveEdit) btnSaveEdit.onclick = () => {
     const newCode = document.getElementById('abap-change-textarea')?.value ?? '';
@@ -1364,12 +1392,32 @@ async function executeCurrentRunnerMethod(useExistingInputs = false) {
     if (!useExistingInputs) {
       s.runner.inputs = collectRunnerInputsFromDom();
     }
-    const res = rt.executeMethod({
-      className: s.objectName,
-      methodName: s.runner.methodName,
-      inputs: s.runner.inputs,
-    });
-    s.runner.lastResult = res;
+    const hasActiveBps = app.breakpoints.size > 0;
+    if (app.debugArmed || hasActiveBps) {
+      app.debugSession = new _runtimeMod.DebugSession(rt, {
+        className: s.objectName,
+        methodName: s.runner.methodName,
+        inputs: s.runner.inputs,
+        breakpoints: app.breakpoints,
+        breakOnEntry: app.debugArmed,
+      });
+      app.debugArmed = false;
+      if (!app.debugSession.isFinished()) {
+        s.viewMode = 'debugger';
+        setStatus('info', `ABAP Debugger paused at ${app.debugSession.currentFrame()?.className}=>${app.debugSession.currentFrame()?.methodName} line ${app.debugSession.currentFrame()?.line} (F5/F6/F7/F8).`);
+        render();
+        return;
+      }
+      s.runner.lastResult = app.debugSession.result;
+      app.debugSession = null;
+    } else {
+      s.runner.lastResult = rt.executeMethod({
+        className: s.objectName,
+        methodName: s.runner.methodName,
+        inputs: s.runner.inputs,
+      });
+    }
+    const res = s.runner.lastResult;
     if (res.ok) {
       setStatus('success', `Executed ${res.className}=>${res.methodName} in ${res.durationMs} ms (${res.sqlTrace.length} SQL, ${res.httpTrace.length} HTTP, ${res.mutations.length} DB write(s)).`);
     } else {
@@ -1402,6 +1450,40 @@ document.addEventListener('click', (e) => {
     });
     setStatus('info', `Selected method ${mname} — Double-click to move to its ABAP code.`);
     renderStatusBar();
+    return;
+  }
+
+  const bpBtn = e.target.closest('[data-bp-line]');
+  if (bpBtn) {
+    const s = cur();
+    const ln = Number(bpBtn.dataset.bpLine);
+    const frame = s.viewMode === 'debugger' ? app.debugSession?.currentFrame() : null;
+    const cls = frame ? frame.className : s.objectName;
+    const meth = frame ? frame.methodName : s.activeMethod;
+    if (cls && meth) {
+      const key = `${cls}|${meth}|${ln}`;
+      if (app.breakpoints.has(key)) app.breakpoints.delete(key);
+      else app.breakpoints.add(key);
+      setStatus('info', `${app.breakpoints.has(key) ? 'Set' : 'Removed'} breakpoint at ${cls}=>${meth} line ${ln}.`);
+      render();
+    }
+    return;
+  }
+
+  const dbgTab = e.target.closest('[data-dbg-vtab]');
+  if (dbgTab && app.debugSession) { app.debugSession.varTab = dbgTab.dataset.dbgVtab; render(); return; }
+  const dbgEdit = e.target.closest('[data-dbg-edit-var]');
+  if (dbgEdit && app.debugSession) {
+    const vn = dbgEdit.dataset.dbgEditVar;
+    const curVal = app.debugSession.currentFrame()?.locals?.[vn];
+    const raw = prompt(`Edit local variable ${vn} (JSON or string):`, typeof curVal === 'object' ? JSON.stringify(curVal) : String(curVal ?? ''));
+    if (raw !== null) {
+      let parsed = raw;
+      try { parsed = JSON.parse(raw); } catch {}
+      app.debugSession.setLocalValue(vn, parsed);
+      setStatus('success', `Updated ${vn} in Debugger and re-evaluated forward.`);
+      render();
+    }
     return;
   }
 
@@ -1614,6 +1696,12 @@ document.addEventListener('keydown', (e) => {
     }
     render();
     return;
+  }
+  if (cur().viewMode === 'debugger' && app.debugSession) {
+    if (e.key === 'F5') { e.preventDefault(); app.debugSession.stepInto(); render(); return; }
+    if (e.key === 'F6') { e.preventDefault(); app.debugSession.stepOver(); render(); return; }
+    if (e.key === 'F7') { e.preventDefault(); app.debugSession.stepReturn(); render(); return; }
+    if (e.key === 'F8') { e.preventDefault(); app.debugSession.continueRun(); render(); return; }
   }
   if (e.key === 'F8') {
     e.preventDefault();

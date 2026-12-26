@@ -279,3 +279,14 @@ table.alv tbody tr.row-highlight { background: var(--jump-bg) !important; }
 .diff-add { background: rgba(31, 122, 56, 0.14); color: var(--success); }
 .diff-del { background: rgba(204, 25, 25, 0.14); color: var(--error); }
 .diff-hdr { color: var(--primary); font-weight: 700; }
+
+/* Interactive ABAP Debugger gutter breakpoints & active line highlight */
+.bp-dot {
+  width: 12px; height: 12px; padding: 0; border: none; background: transparent;
+  cursor: pointer; font-size: 10px; line-height: 12px; color: transparent;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.bp-dot:hover { color: rgba(210, 40, 40, 0.45); }
+.bp-dot.bp-active { color: #d32f2f; }
+.line-debug-cur { background: rgba(255, 213, 79, 0.35) !important; }
+.line-debug-cur .bp-dot { color: #e65100 !important; font-weight: 900; }

@@ -967,6 +967,7 @@ export class AbapRuntime {
       if (++this.steps > MAX_STEPS) {
         throw new Error(`ABAP execution aborted after ${MAX_STEPS} steps (loop safety guard).`);
       }
+      if (this._debugHook) this._debugHook(node, ctx);
 
       if (node.kind === 'IF') {
         let ran = false;
@@ -2780,5 +2781,136 @@ export class AbapRuntime {
       cur = cur[segs[i]];
     }
     cur[segs[segs.length - 1]] = value;
+  }
+}
+
+
+/**
+ * Interactive Step Debugger Session for AbapRuntime (F5 / F6 / F7 / F8 + Breakpoints + Live Variable Edit).
+ */
+export class DebugSession {
+  constructor(runtime, { className, methodName, inputs = {}, breakpoints = new Set(), breakOnEntry = true }) {
+    this.runtime = runtime;
+    this.className = String(className || '').toUpperCase();
+    this.methodName = String(methodName || '').toUpperCase();
+    this.inputs = deepClone(inputs);
+    this.breakpoints = breakpoints;
+    this.overrides = new Map(); // stepIndex -> { varName: val }
+    this.frames = [];
+    this.cursor = 0;
+    this.result = null;
+    this.varTab = 'locals';
+    this._recordTrace();
+    if (!breakOnEntry && this.frames.length) {
+      this.cursor = -1;
+      this.continueRun();
+    }
+  }
+
+  _recordTrace() {
+    this.frames = [];
+    const stack = [];
+    let stepIdx = 0;
+    this.runtime._debugHook = (node, ctx) => {
+      const idx = stepIdx++;
+      // Apply any live variable overrides injected at this step
+      const ov = this.overrides.get(idx);
+      if (ov) {
+        for (const [k, v] of Object.entries(ov)) ctx.locals[k] = deepClone(v);
+      }
+      const line = node.line || (node.branches?.[0]?.line) || 1;
+      const depth = this.runtime.callDepth || 0;
+      while (stack.length > depth) stack.pop();
+      stack[depth] = { depth, className: ctx.className, methodName: ctx.methodName, line };
+      if (this.frames.length < 3000) {
+        this.frames.push({
+          stepIdx: idx,
+          className: ctx.className,
+          methodName: ctx.methodName,
+          line,
+          depth,
+          locals: deepClone(ctx.locals),
+          attrs: ctx.instance?.attrs ? deepClone(ctx.instance.attrs) : {},
+          sy: { ...this.runtime.sy },
+          stack: stack.filter(Boolean).map(s => ({ ...s })),
+        });
+      }
+    };
+    try {
+      this.result = this.runtime.executeMethod({
+        className: this.className,
+        methodName: this.methodName,
+        inputs: deepClone(this.inputs),
+      });
+    } finally {
+      this.runtime._debugHook = null;
+    }
+  }
+
+  currentFrame() {
+    return this.frames[this.cursor] || null;
+  }
+
+  isFinished() {
+    return this.cursor >= this.frames.length;
+  }
+
+  stepInto() { // F5
+    if (this.cursor < this.frames.length) this.cursor++;
+    return this.currentFrame();
+  }
+
+  stepOver() { // F6
+    const cur = this.currentFrame();
+    if (!cur) return null;
+    const targetDepth = cur.depth;
+    let i = this.cursor + 1;
+    while (i < this.frames.length && this.frames[i].depth > targetDepth) {
+      const f = this.frames[i];
+      if (this.breakpoints?.has(`${f.className}|${f.methodName}|${f.line}`)) break;
+      i++;
+    }
+    this.cursor = i;
+    return this.currentFrame();
+  }
+
+  stepReturn() { // F7
+    const cur = this.currentFrame();
+    if (!cur) return null;
+    const targetDepth = cur.depth - 1;
+    let i = this.cursor + 1;
+    while (i < this.frames.length && this.frames[i].depth > targetDepth) {
+      const f = this.frames[i];
+      if (this.breakpoints?.has(`${f.className}|${f.methodName}|${f.line}`)) break;
+      i++;
+    }
+    this.cursor = i;
+    return this.currentFrame();
+  }
+
+  continueRun() { // F8
+    let i = this.cursor + 1;
+    while (i < this.frames.length) {
+      const f = this.frames[i];
+      if (this.breakpoints?.has(`${f.className}|${f.methodName}|${f.line}`)) {
+        this.cursor = i;
+        return f;
+      }
+      i++;
+    }
+    this.cursor = this.frames.length;
+    return null;
+  }
+
+  setLocalValue(varName, newVal) {
+    const cur = this.currentFrame();
+    if (!cur) return;
+    const up = String(varName).toUpperCase();
+    const existing = this.overrides.get(cur.stepIdx) || {};
+    existing[up] = newVal;
+    this.overrides.set(cur.stepIdx, existing);
+    const savedCursor = this.cursor;
+    this._recordTrace();
+    this.cursor = Math.min(savedCursor, this.frames.length);
   }
 }
