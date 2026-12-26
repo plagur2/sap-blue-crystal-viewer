@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://plagur2.github.io/sap-blue-crystal-viewer/sandbox/hana-seed.schema.json",
+  "title": "SAP Blue Crystal Local HANA Sandbox Seed (v2)",
+  "description": "Declarative repository seed defining local HANA tables, mock HTTP endpoints, declarative Function Module mocks, and SE24 F8 test scenarios.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "type": "string", "default": "2.0" },
+    "system": {
+      "type": "object",
+      "properties": {
+        "sysid": { "type": "string" },
+        "mandt": { "type": "string" },
+        "uname": { "type": "string" }
+      }
+    },
+    "tables": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["rows"],
+        "properties": {
+          "description": { "type": "string" },
+          "keys": { "type": "array", "items": { "type": "string" } },
+          "columns": { "type": "array", "items": { "type": "string" } },
+          "rows": { "type": "array", "items": { "type": "object" } }
+        }
+      }
+    },
+    "mockHttp": {
+      "type": "object",
+      "properties": {
+        "organization": { "type": "string" },
+        "project": { "type": "string" },
+        "repoName": { "type": "string" },
+        "pullRequests": { "type": "array", "items": { "type": "object" } },
+        "destinations": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "mockFunctionModules": {
+      "type": "object",
+      "description": "Declarative FM mocks keyed by UPPERCASE FM name (e.g. BAL_LOG_CREATE) so the ABAP runtime remains 100% generic.",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "subrc": { "type": "integer", "default": 0 },
+          "importing": { "type": "object" },
+          "changing": { "type": "object" },
+          "tables": { "type": "object" },
+          "logMessage": { "type": "string" }
+        }
+      }
+    },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "className", "methodName"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "className": { "type": "string" },
+          "methodName": { "type": "string" },
+          "inputs": { "type": "object" }
+        }
+      }
+    }
+  }
+}

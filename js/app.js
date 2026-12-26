@@ -27,6 +27,13 @@ import { renderDebuggerView } from './debugger-ui.js';
 import { renderSe09, renderStms, executeSe09Release, executeStmsImport } from './cts-ui.js';
 import { renderGwClient, executeGatewayRequest } from './gw-client.js';
 import {
+  runAtcChecks,
+  renderCallGraphView,
+  renderDiffView,
+  fetchGitHubBranchDiff,
+  validateHanaSeed,
+} from './atc-callgraph.js';
+import {
   renderSe38,
   renderSe37,
   renderSe91,
@@ -48,7 +55,7 @@ async function ensureRuntimeLoaded() {
   return RUNTIME;
 }
 
-const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT']);
+const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT', 'ATC', 'CALLGRAPH', 'DIFF']);
 const MAX_SESSIONS = 6;
 const RECENT_KEY = 'sap_bc_recent_repos_v1';
 const TOKEN_KEY = 'sap_bc_gh_token_v1';
@@ -96,6 +103,7 @@ function createSession(tcode = 'SE24') {
     se09: { lastResult: null },
     stms: { lastResult: null },
     gw: { serviceIdx: 0, method: 'GET', uri: '', body: '', lastResponse: null },
+    diff: { base: '', head: '', result: null, error: '' },
     history: [],
   };
 }
@@ -992,6 +1000,9 @@ function renderEasyAccess() {
       <button data-exec-cmd="SE09" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE09 / SE10 — Transport Organizer</strong><div class="muted">Browse <code>E070</code>/<code>E071</code> requests &amp; run Release BAdI checks live.</div></button>
       <button data-exec-cmd="STMS" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">STMS — Import Queue Simulator</strong><div class="muted">Promote released transports DEV &#8594; QAS with live Import Guard checks.</div></button>
       <button data-exec-cmd="/IWFND/GW_CLIENT" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">/IWFND/GW_CLIENT — OData Tester</strong><div class="muted">Execute live GET EntitySet, $metadata &amp; POST Function Imports against DPC_EXT.</div></button>
+      <button data-exec-cmd="ATC" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">ATC — Code Inspector Checks</strong><div class="muted">Scan repository for SELECT in LOOP, SELECT *, FAE guards &amp; empty CATCH blocks.</div></button>
+      <button data-exec-cmd="CALLGRAPH" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">CALLGRAPH — Interactive Dependency SVG</strong><div class="muted">Visual class/interface call &amp; inheritance graph with clickable SE24 navigation.</div></button>
+      <button data-exec-cmd="DIFF" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">DIFF — Branch / PR Comparison</strong><div class="muted">Compare GitHub branches side-by-side (or via <code>?base=...&amp;head=...</code>).</div></button>
     </div>
   </div>`;
 }
@@ -1081,6 +1092,13 @@ function render() {
   else if (s.tcode === 'SE09' || s.tcode === 'SE10') main.innerHTML = renderSe09({ model: MODEL, db: DB, se09State: s.se09 });
   else if (s.tcode === 'STMS') main.innerHTML = renderStms({ model: MODEL, db: DB, stmsState: s.stms });
   else if (s.tcode === 'GW_CLIENT' || s.tcode === '/IWFND/GW_CLIENT') main.innerHTML = renderGwClient({ model: MODEL, gwState: s.gw });
+  else if (s.tcode === 'CALLGRAPH') main.innerHTML = renderCallGraphView(MODEL);
+  else if (s.tcode === 'DIFF') main.innerHTML = renderDiffView({ repoMeta: REPO_META, diffState: s.diff });
+  else if (s.tcode === 'ATC') {
+    const findings = runAtcChecks(MODEL);
+    openDock(`ATC / Code Inspector: ${findings.length} finding(s)`, findings);
+    main.innerHTML = `<div class="sap-panel sap-panel-pad stack"><strong>ATC — ABAP Test Cockpit</strong><div class="muted">Scanned ${Object.keys(MODEL.oo).length} object(s) and found ${findings.length} finding(s) (see bottom dock — click any row to jump to the line).</div></div>`;
+  }
   else main.innerHTML = renderSegw();
 
   bindDynamicControls();
@@ -1365,6 +1383,59 @@ function bindDynamicControls() {
     const el = document.getElementById('se16-filter');
     if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
   };
+  const diffForm = document.getElementById('diff-compare-form');
+  if (diffForm) diffForm.onsubmit = async e => {
+    e.preventDefault();
+    s.diff.base = document.getElementById('diff-base')?.value.trim() || REPO_META.branch;
+    s.diff.head = document.getElementById('diff-head')?.value.trim() || '';
+    if (!s.diff.head) return;
+    s.diff.error = '';
+    try {
+      s.diff.result = await fetchGitHubBranchDiff({
+        owner: REPO_META.owner, repo: REPO_META.repo,
+        base: s.diff.base, head: s.diff.head,
+        token: sessionStorage.getItem(TOKEN_KEY) || '',
+      });
+      setStatus('success', `Compared ${s.diff.base}...${s.diff.head}: ${s.diff.result.files.length} changed file(s).`);
+    } catch (err) {
+      s.diff.result = null;
+      s.diff.error = err.message;
+      setStatus('error', err.message);
+    }
+    render();
+  };
+
+  const btnSe16Export = document.getElementById('btn-se16-export');
+  if (btnSe16Export) btnSe16Export.onclick = () => {
+    const snap = { schemaVersion: '2.0', system: DB.system, tables: DB.tables, mockHttp: DB.mockHttp, mockFunctionModules: DB.mockFunctionModules };
+    const json = JSON.stringify(snap, null, 2);
+    if (navigator.clipboard) navigator.clipboard.writeText(json);
+    const blob = new Blob([json], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `hana-snapshot-${REPO_META.repo || 'workspace'}.json`;
+    a.click();
+    setStatus('success', 'Exported HANA DB snapshot JSON (downloaded & copied to clipboard).');
+    renderStatusBar();
+  };
+  const btnSe16Import = document.getElementById('btn-se16-import');
+  if (btnSe16Import) btnSe16Import.onclick = () => {
+    const raw = prompt('Paste HANA Snapshot / hana-seed.json content:');
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      const v = validateHanaSeed(parsed);
+      if (!v.valid) throw new Error(v.errors.join(' '));
+      DB = new HanaDB({ model: MODEL, seed: parsed, storageKey: DB.storageKey });
+      RUNTIME = _runtimeMod ? new _runtimeMod.AbapRuntime(MODEL, DB) : null;
+      setStatus('success', `Imported HANA snapshot (${DB.listTables().length} table(s)).`);
+      render();
+    } catch (err) {
+      setStatus('error', `Import failed: ${err.message}`);
+      renderStatusBar();
+    }
+  };
+
   const btnSe16Reset = document.getElementById('btn-se16-reset');
   if (btnSe16Reset) btnSe16Reset.onclick = () => {
     DB.resetToSeed();

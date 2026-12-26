@@ -339,6 +339,8 @@ export function renderSe16n({ db, session, se16State }) {
           <span class="badge badge-active">&#9679; ${tables.length} Tables · SYSID ${esc(db.system.sysid)}</span>
         </div>
         <div class="row">
+          <button id="btn-se16-export" class="sap-btn" title="Export current HANA DB snapshot as JSON">&#8681; Export Snapshot</button>
+          <button id="btn-se16-import" class="sap-btn" title="Import a HANA DB snapshot JSON">&#8679; Import Snapshot</button>
           <button id="btn-se16-reset" class="sap-btn" title="Restore initial seed from repo's sandbox/hana-seed.json">&#8634; Reset to Repo Seed</button>
         </div>
       </div>
