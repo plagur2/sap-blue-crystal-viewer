@@ -423,3 +423,31 @@ export function renderSm59({ db }) {
     </div>
   </div>`;
 }
+
+/* =====================================================================
+   SM12 — SELECT LOCK ENTRIES
+   ===================================================================== */
+export function renderSm12({ db }) {
+  const locks = db.locks || [];
+  return `<div class="stack">
+    <div class="sap-panel sap-panel-pad row-between">
+      <div><strong>SM12 — Display and Delete Locks</strong>
+        <div class="muted">${locks.length} active lock entry(ies) from <code>ENQUEUE_*</code> calls and Change Mode sessions.</div></div>
+      <button id="btn-sm12-clear" class="sap-btn">Delete All Locks (${locks.length})</button>
+    </div>
+    <div class="sap-panel sap-panel-pad">
+      ${!locks.length ? `<div class="muted text-center">No active lock entries in SM12.</div>` :
+      `<table class="alv"><thead><tr><th>Client</th><th>User</th><th>Time</th><th>Lock Object</th><th>Lock Argument</th><th>Mode</th><th>Action</th></tr></thead><tbody>
+        ${locks.map((l, i) => `<tr>
+          <td class="mono">${esc(l.client || '100')}</td>
+          <td class="mono"><strong>${esc(l.user || 'DEVUSER')}</strong></td>
+          <td class="mono muted">${esc(l.time || '')}</td>
+          <td class="mono">${esc(l.lockObject)}</td>
+          <td class="mono">${esc(l.key)}</td>
+          <td class="mono text-center"><span class="badge">${esc(l.mode || 'E')}</span></td>
+          <td><button class="sap-btn" data-sm12-del="${i}" style="padding:1px 6px;font-size:11px">Unlock</button></td>
+        </tr>`).join('')}
+      </tbody></table>`}
+    </div>
+  </div>`;
+}

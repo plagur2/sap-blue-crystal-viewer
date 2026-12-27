@@ -46,6 +46,7 @@ import {
   renderSt22,
   renderSlg1,
   renderSm59,
+  renderSm12,
   prettyPrintAbap,
   checkAbapSyntax,
   generateAbapPattern,
@@ -60,7 +61,7 @@ async function ensureRuntimeLoaded() {
   return RUNTIME;
 }
 
-const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT', 'ATC', 'CALLGRAPH', 'DIFF']);
+const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SM12', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT', 'ATC', 'CALLGRAPH', 'DIFF']);
 const MAX_SESSIONS = 6;
 const RECENT_KEY = 'sap_bc_recent_repos_v1';
 const TOKEN_KEY = 'sap_bc_gh_token_v1';
@@ -68,6 +69,7 @@ const TOKEN_KEY = 'sap_bc_gh_token_v1';
 let MODEL = { oo: {}, ddic: {}, segw: [], fileMap: {}, sandboxSeed: null };
 let ORIGINAL_FILES = {};
 let DIRTY_FILES = {};
+let INACTIVE_FILES = new Set();
 let DB = new HanaDB();
 let RUNTIME = null;
 let REPO_META = { owner: 'plagur2', repo: 'abap-ado-transport-sync', branch: 'main', commitSha: '', fileCount: 0 };
@@ -745,7 +747,7 @@ function renderSe24() {
         <div class="row">
           <span class="muted" style="text-transform:uppercase;font-weight:700">${obj.kind}</span>
           <strong class="mono" style="font-size:15px">${esc(obj.name)}</strong>
-          <span class="badge badge-active">&#9679; Active</span>
+          <span class="badge ${obj.files?.some(f => INACTIVE_FILES.has(f)) ? '' : 'badge-active'}" style="${obj.files?.some(f => INACTIVE_FILES.has(f)) ? 'color:var(--warning);font-weight:700' : ''}">${obj.files?.some(f => INACTIVE_FILES.has(f)) ? '&#9679; Inactive' : '&#9679; Active'}</span>
           <span class="badge">${esc(obj.classType)}</span>
         </div>
         <div class="row">
@@ -884,7 +886,7 @@ function renderSe11() {
         <div class="row">
           <span class="muted" style="font-weight:700">SE11 ${d.kind}</span>
           <strong class="mono" style="font-size:15px">${esc(d.name)}</strong>
-          <span class="badge badge-active">&#9679; Active</span>
+          <span class="badge ${INACTIVE_FILES.has(d.file) ? '' : 'badge-active'}">${INACTIVE_FILES.has(d.file) ? '&#9679; Inactive' : '&#9679; Active'}</span>
         </div>
         <div class="row">
           <button data-ddic-wu="${esc(d.name)}" class="sap-btn">&#128269; Where-Used</button>
@@ -1002,6 +1004,7 @@ function renderEasyAccess() {
       <button data-exec-cmd="ST22" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">ST22 — Short Dumps</strong><div class="muted">${(DB.runtimeDumps || []).length} captured runtime error(s) / exception trace(s).</div></button>
       <button data-exec-cmd="SLG1" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SLG1 — Application Log</strong><div class="muted">${(DB.appLogs || []).length} recorded MESSAGE / BAL log entry(ies).</div></button>
       <button data-exec-cmd="SM59" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM59 — RFC / HTTP Destinations</strong><div class="muted">Inspect &amp; edit mock HTTP destinations for <code>CL_HTTP_CLIENT</code>.</div></button>
+      <button data-exec-cmd="SM12" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM12 — Lock Entries</strong><div class="muted">${(DB.locks || []).length} active lock entry(ies) from <code>ENQUEUE_*</code> &amp; Change Mode.</div></button>
       <button data-exec-cmd="SE09" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE09 / SE10 — Transport Organizer</strong><div class="muted">Browse <code>E070</code>/<code>E071</code> requests &amp; run Release BAdI checks live.</div></button>
       <button data-exec-cmd="STMS" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">STMS — Import Queue Simulator</strong><div class="muted">Promote released transports DEV &#8594; QAS with live Import Guard checks.</div></button>
       <button data-exec-cmd="/IWFND/GW_CLIENT" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">/IWFND/GW_CLIENT — OData Tester</strong><div class="muted">Execute live GET EntitySet, $metadata &amp; POST Function Imports against DPC_EXT.</div></button>
@@ -1024,7 +1027,8 @@ function renderEditableAbapPanel(title, code) {
         <button id="btn-pretty-print" class="sap-btn" title="Pretty Printer (Shift+F1)">Pretty Printer</button>
         <button id="btn-syntax-check" class="sap-btn" title="Check Syntax (Ctrl+F2)">Check (Ctrl+F2)</button>
         <button id="btn-insert-pattern" class="sap-btn" title="Insert ABAP Pattern (Ctrl+F6)">Pattern</button>
-        <button id="btn-save-edit" class="sap-btn-primary">&#128190; Save to Workspace (Live F8)</button>
+        <button id="btn-save-edit" class="sap-btn">&#128190; Save Inactive</button>
+        <button id="btn-activate-obj" class="sap-btn-primary" title="Syntax Check &amp; Activate (Ctrl+F3)">&#9889; Activate (Ctrl+F3)</button>
         <button id="btn-cancel-edit" class="sap-btn">Switch to Display</button>
       </div>
     </div>
@@ -1105,6 +1109,7 @@ function render() {
   else if (s.tcode === 'ST22') main.innerHTML = renderSt22({ db: DB });
   else if (s.tcode === 'SLG1') main.innerHTML = renderSlg1({ db: DB });
   else if (s.tcode === 'SM59') main.innerHTML = renderSm59({ db: DB });
+  else if (s.tcode === 'SM12') main.innerHTML = renderSm12({ db: DB });
   else if (s.tcode === 'SE09' || s.tcode === 'SE10') main.innerHTML = renderSe09({ model: MODEL, db: DB, se09State: s.se09 });
   else if (s.tcode === 'STMS') main.innerHTML = renderStms({ model: MODEL, db: DB, stmsState: s.stms });
   else if (s.tcode === 'GW_CLIENT' || s.tcode === '/IWFND/GW_CLIENT') main.innerHTML = renderGwClient({ model: MODEL, gwState: s.gw });
@@ -1482,21 +1487,54 @@ function bindDynamicControls() {
     render();
   };
 
-  const btnSaveEdit = document.getElementById('btn-save-edit');
-  if (btnSaveEdit) btnSaveEdit.onclick = () => {
+  const btnSm12Clear = document.getElementById('btn-sm12-clear');
+  if (btnSm12Clear) btnSm12Clear.onclick = () => { DB.locks = []; setStatus('info', 'Deleted all SM12 lock entries.'); render(); };
+
+  const saveCurrentEdit = (activate = false) => {
     const newCode = document.getElementById('abap-change-textarea')?.value ?? '';
     const filePath = getActiveEditableFilePath();
     if (!filePath) return;
+    if (activate) {
+      const errs = checkAbapSyntax(newCode, s.objectName || 'ABAP');
+      if (errs.length) {
+        openDock(`Activation Failed — ${errs.length} syntax error(s)`, errs);
+        setStatus('error', `Cannot activate ${s.objectName || filePath}: ${errs.length} syntax error(s).`);
+        renderStatusBar();
+        return;
+      }
+    }
     if (s.tcode === 'SE24' && s.activeMethod) {
       const full = MODEL.fileMap[filePath] || '';
       DIRTY_FILES[filePath] = spliceMethodIntoClassSource(full, s.activeMethod, newCode);
     } else {
       DIRTY_FILES[filePath] = newCode;
     }
+    if (activate) {
+      INACTIVE_FILES.delete(filePath);
+      // Record E071 object entry if a modifiable workbench CR exists in local HANA E070
+      const e070 = DB.getTable('E070');
+      const openCr = (e070?.rows || []).find(r => r.TRSTATUS === 'D' && !r.STRKORR);
+      if (openCr && s.objectName) {
+        const e071 = DB.getTable('E071');
+        const exists = (e071?.rows || []).some(r => r.TRKORR === openCr.TRKORR && r.OBJ_NAME === s.objectName);
+        if (!exists && e071) {
+          e071.rows.push({ TRKORR: openCr.TRKORR, PGMID: 'R3TR', OBJECT: MODEL.oo[s.objectName]?.kind || 'CLAS', OBJ_NAME: s.objectName });
+          DB.persist();
+        }
+      }
+    } else {
+      INACTIVE_FILES.add(filePath);
+    }
     rebuildModelWithDirtyFiles();
-    setStatus('success', `Saved changes to ${filePath} in workspace — press F8 to execute updated ABAP or Sync to GitHub.`);
+    setStatus('success', activate
+      ? `Activated ${s.objectName || filePath} (Active — ready for F8 & GitHub Sync).`
+      : `Saved ${filePath} as Inactive draft (press Ctrl+F3 to Activate).`);
     render();
   };
+  const btnSaveEdit = document.getElementById('btn-save-edit');
+  if (btnSaveEdit) btnSaveEdit.onclick = () => saveCurrentEdit(false);
+  const btnActivateObj = document.getElementById('btn-activate-obj');
+  if (btnActivateObj) btnActivateObj.onclick = () => saveCurrentEdit(true);
   const btnCancelEdit = document.getElementById('btn-cancel-edit');
   if (btnCancelEdit) btnCancelEdit.onclick = () => { s.editMode = false; render(); };
 
@@ -1747,6 +1785,14 @@ document.addEventListener('click', (e) => {
     });
     setStatus('info', `Selected method ${mname} — Double-click to move to its ABAP code.`);
     renderStatusBar();
+    return;
+  }
+
+  const sm12Del = e.target.closest('[data-sm12-del]');
+  if (sm12Del) {
+    DB.locks?.splice(Number(sm12Del.dataset.sm12Del), 1);
+    setStatus('info', 'Removed SM12 lock entry.');
+    render();
     return;
   }
 
@@ -2113,6 +2159,11 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (cur().tcode === 'SE24' && cur().viewMode === 'runner') executeCurrentRunnerMethod();
     else openSe24Runner();
+    return;
+  }
+  if (e.key === 'F3' && e.ctrlKey && !e.shiftKey) {
+    e.preventDefault();
+    document.getElementById('btn-activate-obj')?.click();
     return;
   }
   if (e.key === 'F3' && e.ctrlKey && e.shiftKey) { e.preventDefault(); triggerToolbarWhereUsed(); return; }
