@@ -1701,7 +1701,12 @@ document.addEventListener('keydown', (e) => {
     if (e.key === 'F5') { e.preventDefault(); app.debugSession.stepInto(); render(); return; }
     if (e.key === 'F6') { e.preventDefault(); app.debugSession.stepOver(); render(); return; }
     if (e.key === 'F7') { e.preventDefault(); app.debugSession.stepReturn(); render(); return; }
-    if (e.key === 'F8') { e.preventDefault(); app.debugSession.continueRun(); render(); return; }
+      if (e.key === 'F8') { e.preventDefault(); app.debugSession.continueRun(); render(); return; }
+  }
+  if (e.key === 'F10' && e.ctrlKey && e.shiftKey) {
+    e.preventDefault();
+    runAbapUnitTestsAction();
+    return;
   }
   if (e.key === 'F8') {
     e.preventDefault();
@@ -1756,6 +1761,33 @@ document.getElementById('btn-run-f8').onclick = () => {
   if (cur().tcode === 'SE24' && cur().viewMode === 'runner') executeCurrentRunnerMethod();
   else openSe24Runner();
 };
+async function runAbapUnitTestsAction(onlyClass = '') {
+  const rt = await ensureRuntimeLoaded();
+  const s = cur();
+  const clsScope = onlyClass || (s.tcode === 'SE24' && MODEL.oo[s.objectName]?.forTesting ? s.objectName : '');
+  const res = rt.runUnitTests({ className: clsScope });
+  const hits = [];
+  for (const suite of res.suites) {
+    for (const m of suite.methods) {
+      hits.push({
+        targetKind: 'METHOD_LINE',
+        objectName: suite.className,
+        methodName: m.methodName,
+        subObject: m.methodName,
+        line: 1,
+        usage: m.passed ? `PASS (${m.assertions} assert)` : 'FAIL',
+        snippet: m.passed ? `Passed in ${m.durationMs} ms` : m.error,
+      });
+    }
+  }
+  openDock(`ABAP Unit Results: ${res.passed}/${res.total} passed (${res.failed} failed) — ${res.durationMs} ms`, hits);
+  setStatus(res.failed === 0 && res.total > 0 ? 'success' : (res.total === 0 ? 'info' : 'error'),
+    res.total === 0
+      ? 'No FOR TESTING unit test classes found in repository.'
+      : `ABAP Unit: ${res.passed}/${res.total} passed, ${res.failed} failed (${res.durationMs} ms).`);
+  renderStatusBar();
+}
+document.getElementById('btn-run-aunit').onclick = () => runAbapUnitTestsAction();
 document.getElementById('btn-se16n').onclick = () => executeCommand(cur().tcode === 'SESSION_MANAGER' ? 'SE16N' : '/nSE16N');
 document.getElementById('btn-edit-mode').onclick = () => {
   cur().editMode = !cur().editMode;

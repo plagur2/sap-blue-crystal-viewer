@@ -667,6 +667,95 @@ export class AbapRuntime {
     return { ok: false, error: `Function Module ${up} not found in repository or seed mocks.`, durationMs: 0 };
   }
 
+  /**
+   * Run ABAP Unit Test classes & FOR TESTING methods (Ctrl+Shift+F10).
+   * Supports class_setup -> (setup -> test -> teardown) -> class_teardown lifecycle
+   * and isolates each test suite with a HanaDB table snapshot.
+   */
+  runUnitTests({ className = '' } = {}) {
+    const t0 = nowMs();
+    const targetUp = String(className || '').toUpperCase();
+    const candidates = Object.values(this.model?.oo || []).filter(o => {
+      if (o.kind !== 'CLAS') return false;
+      if (targetUp && o.name !== targetUp) return false;
+      return o.forTesting || (o.methods || []).some(m => m.forTesting);
+    });
+
+    const suites = [];
+    let total = 0, passed = 0, failed = 0;
+
+    for (const cls of candidates) {
+      const testMethods = (cls.methods || []).filter(m => m.forTesting && m.code);
+      if (!testMethods.length) continue;
+
+      const dbSnap = deepClone(this.db.tables);
+      const suiteRes = { className: cls.name, methods: [] };
+
+      const runLifecycle = (mName, inst) => {
+        const m = this._findMethod(cls.name, mName);
+        if (m && m.code) {
+          this._invokeMethod({ className: cls.name, methodName: m.name, instance: inst, args: {} });
+        }
+      };
+
+      try {
+        runLifecycle('CLASS_SETUP', null);
+      } catch (err) {
+        // Record class_setup failure on all tests in suite
+        for (const tm of testMethods) {
+          total++; failed++;
+          suiteRes.methods.push({ methodName: tm.name, passed: false, durationMs: 0, assertions: 0, error: `CLASS_SETUP failed: ${err.message || err}` });
+        }
+        suites.push(suiteRes);
+        this.db.tables = dbSnap;
+        continue;
+      }
+
+      for (const tm of testMethods) {
+        total++;
+        const mt0 = nowMs();
+        this.steps = 0; this.callDepth = 0; this.callTrace = []; this.logs = [];
+        this.writeOutput = []; this.sy = this._defaultSy();
+        this._unitAssertions = 0;
+        const inst = this.instantiateClass(cls.name, {});
+        let ok = true, errMsg = '';
+        try {
+          runLifecycle('SETUP', inst);
+          this._invokeMethod({ className: cls.name, methodName: tm.name, instance: inst, args: {} });
+        } catch (err) {
+          ok = false;
+          if (err instanceof FlowSignal && err.kind === 'EXCEPTION') {
+            errMsg = err.payload?.attrs?.MV_MESSAGE || err.payload?.className || String(err.payload || 'Assertion failed');
+          } else {
+            errMsg = err.message || String(err);
+          }
+        } finally {
+          try { runLifecycle('TEARDOWN', inst); } catch {}
+        }
+        if (ok) passed++; else failed++;
+        suiteRes.methods.push({
+          methodName: tm.name,
+          passed: ok,
+          durationMs: +(nowMs() - mt0).toFixed(2),
+          assertions: this._unitAssertions || 0,
+          error: errMsg,
+        });
+      }
+
+      try { runLifecycle('CLASS_TEARDOWN', null); } catch {}
+      this.db.tables = dbSnap;
+      suites.push(suiteRes);
+    }
+
+    return {
+      total,
+      passed,
+      failed,
+      durationMs: +(nowMs() - t0).toFixed(2),
+      suites,
+    };
+  }
+
   instantiateClass(className, ctorArgs = {}) {
     const clsUp = String(className || '').toUpperCase();
     const cls = this.model?.oo?.[clsUp];
@@ -857,6 +946,78 @@ export class AbapRuntime {
         try { parsed = JSON.parse(raw); } catch { parsed = {}; }
         const updated = deserializeJsonToAbap(parsed, args.DATA);
         return { returning: undefined, exporting: {}, changing: { DATA: updated } };
+      }
+    }
+
+    // CL_ABAP_UNIT_ASSERT
+    if (cls === 'CL_ABAP_UNIT_ASSERT') {
+      const failAssert = (msg) => {
+        throw new FlowSignal('EXCEPTION', {
+          __abapObj: true,
+          className: 'CX_AUNIT_ASSERT',
+          attrs: { MV_MESSAGE: msg },
+        });
+      };
+      const act = args.ACT !== undefined ? args.ACT : args.__POS_0;
+      const exp = args.EXP;
+      const customMsg = args.MSG ? ` (${args.MSG})` : '';
+      this._unitAssertions = (this._unitAssertions || 0) + 1;
+      if (m === 'ASSERT_EQUALS') {
+        if (!this._eq(act, exp)) failAssert(`ASSERT_EQUALS failed: expected ${JSON.stringify(exp)}, got ${JSON.stringify(act)}${customMsg}`);
+      } else if (m === 'ASSERT_DIFFERS') {
+        if (this._eq(act, exp)) failAssert(`ASSERT_DIFFERS failed: both values equal ${JSON.stringify(act)}${customMsg}`);
+      } else if (m === 'ASSERT_TRUE') {
+        if (!(act === 'X' || act === true)) failAssert(`ASSERT_TRUE failed: got ${JSON.stringify(act)}${customMsg}`);
+      } else if (m === 'ASSERT_FALSE') {
+        if (act === 'X' || act === true) failAssert(`ASSERT_FALSE failed: got ${JSON.stringify(act)}${customMsg}`);
+      } else if (m === 'ASSERT_INITIAL') {
+        if (!isInitial(act)) failAssert(`ASSERT_INITIAL failed: got ${JSON.stringify(act)}${customMsg}`);
+      } else if (m === 'ASSERT_NOT_INITIAL') {
+        if (isInitial(act)) failAssert(`ASSERT_NOT_INITIAL failed: value is initial${customMsg}`);
+      } else if (m === 'ASSERT_BOUND') {
+        if (!act || !act.__abapObj) failAssert(`ASSERT_BOUND failed: reference is not bound${customMsg}`);
+      } else if (m === 'ASSERT_NOT_BOUND') {
+        if (act && act.__abapObj) failAssert(`ASSERT_NOT_BOUND failed: reference is bound${customMsg}`);
+      } else if (m === 'ASSERT_SUBRC') {
+        const expectedSubrc = exp !== undefined ? Number(exp) : 0;
+        const actualSubrc = args.ACT !== undefined ? Number(args.ACT) : Number(this.sy.SUBRC || 0);
+        if (actualSubrc !== expectedSubrc) failAssert(`ASSERT_SUBRC failed: expected ${expectedSubrc}, got ${actualSubrc}${customMsg}`);
+      } else if (m === 'FAIL') {
+        failAssert(args.MSG || 'CL_ABAP_UNIT_ASSERT=>FAIL called');
+      }
+      return { returning: undefined, exporting: {}, changing: {} };
+    }
+
+    // CL_OSQL_TEST_ENVIRONMENT
+    if (cls === 'CL_OSQL_TEST_ENVIRONMENT') {
+      if (m === 'CREATE') {
+        const snapshot = deepClone(this.db.tables);
+        const depList = Array.isArray(args.I_DEPENDENCY_LIST) ? args.I_DEPENDENCY_LIST : [];
+        return {
+          returning: { __abapObj: true, className: 'IF_OSQL_TEST_ENVIRONMENT', attrs: { _SNAPSHOT: snapshot, _DEPS: depList } },
+          exporting: {}, changing: {},
+        };
+      }
+    }
+    if (cls === 'IF_OSQL_TEST_ENVIRONMENT' && instance) {
+      if (m === 'INSERT_TEST_DATA') {
+        const rows = Array.isArray(args.I_DATA) ? args.I_DATA : [];
+        const dep = (instance.attrs._DEPS || [])[0];
+        if (dep && rows.length) {
+          for (const r of rows) this.db.modify(String(dep).toUpperCase(), r);
+        }
+        return { returning: undefined, exporting: {}, changing: {} };
+      }
+      if (m === 'CLEAR_DOUBLES') {
+        for (const dep of (instance.attrs._DEPS || [])) {
+          const t = this.db.tables[String(dep).toUpperCase()];
+          if (t) t.rows = [];
+        }
+        return { returning: undefined, exporting: {}, changing: {} };
+      }
+      if (m === 'DESTROY') {
+        if (instance.attrs._SNAPSHOT) this.db.tables = deepClone(instance.attrs._SNAPSHOT);
+        return { returning: undefined, exporting: {}, changing: {} };
       }
     }
 
