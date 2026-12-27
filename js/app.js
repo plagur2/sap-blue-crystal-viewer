@@ -4,6 +4,7 @@
  */
 import { loadGitHubRepo } from './github-loader.js';
 import { buildModelFromFileMap } from './abap-parser.js';
+import { buildStarterTemplateFileMap } from './template-scaffold.js';
 import {
   loadDrafts,
   saveDrafts,
@@ -1607,6 +1608,22 @@ function openConnectModal() {
 document.getElementById('btn-connect-modal').onclick = openConnectModal;
 document.getElementById('btn-close-modal').onclick = () => connectModal.classList.add('hidden');
 document.getElementById('btn-cancel-modal').onclick = () => connectModal.classList.add('hidden');
+document.getElementById('btn-load-template').onclick = () => {
+  const prefix = (prompt('Project prefix (e.g. zsample, zsales, zfin):', 'zsample') || '').trim();
+  if (!prefix) return;
+  const tplFiles = buildStarterTemplateFileMap(prefix);
+  ORIGINAL_FILES = {};
+  DIRTY_FILES = { ...tplFiles };
+  MODEL = buildModelFromFileMap(tplFiles);
+  REPO_META = { owner: REPO_META.owner || 'plagur2', repo: `${prefix.toLowerCase()}-abap-project`, branch: 'main', commitSha: 'template', fileCount: Object.keys(tplFiles).length };
+  DB = new HanaDB({ model: MODEL, seed: MODEL.sandboxSeed, storageKey: `sap_bc_hana_db_v1::template::${prefix}` });
+  RUNTIME = null;
+  app.sessions.forEach(initSessionDefaults);
+  connectModal.classList.add('hidden');
+  document.getElementById('repo-badge').innerHTML = `<span style="color:var(--warning)">&#9679;</span> Template: ${esc(prefix.toUpperCase())} (${Object.keys(tplFiles).length} files — Sync to push)`;
+  setStatus('success', `Loaded starter ABAP template "${prefix.toUpperCase()}" (${Object.keys(tplFiles).length} files). Run F8 or click Sync to GitHub!`);
+  render();
+};
 document.getElementById('recent-repos-wrap').onclick = e => {
   const b = e.target.closest('[data-pick-recent]');
   if (!b) return;
