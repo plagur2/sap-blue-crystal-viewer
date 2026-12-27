@@ -290,3 +290,77 @@ table.alv tbody tr.row-highlight { background: var(--jump-bg) !important; }
 .bp-dot.bp-active { color: #d32f2f; }
 .line-debug-cur { background: rgba(255, 213, 79, 0.35) !important; }
 .line-debug-cur .bp-dot { color: #e65100 !important; font-weight: 900; }
+
+/* Live Syntax-Highlighted Change Mode Editor (Transparent Textarea Overlay) */
+.abap-edit-wrap {
+  display: flex;
+  position: relative;
+  height: 460px;
+  min-height: 280px;
+  resize: vertical;
+  overflow: hidden;
+  background: var(--card);
+}
+.abap-edit-gutter {
+  background: var(--gutter-bg);
+  border-right: 1px solid var(--grid-line);
+  color: var(--muted);
+  font-family: "Consolas", "Courier New", ui-monospace, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  padding: 10px 8px 10px 6px;
+  min-width: 48px;
+  text-align: right;
+  user-select: none;
+  overflow: hidden;
+  white-space: pre;
+  flex-shrink: 0;
+}
+.abap-edit-stage {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+}
+.abap-edit-pre,
+.abap-edit-ta {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  outline: none;
+  padding: 10px 12px;
+  font-family: "Consolas", "Courier New", ui-monospace, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  tab-size: 2;
+  letter-spacing: 0;
+  word-spacing: 0;
+  font-kerning: none;
+  font-variant-ligatures: none;
+  white-space: pre;
+  overflow: auto;
+  box-sizing: border-box;
+}
+.abap-edit-pre {
+  pointer-events: none;
+  color: var(--fg);
+  background: transparent;
+  z-index: 1;
+}
+.abap-edit-pre .abap-kw { font-weight: 400; text-shadow: 0.3px 0 0 currentColor; }
+.abap-edit-pre .abap-cmt { font-style: normal; }
+.abap-edit-ta {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--fg);
+  background: transparent;
+  resize: none;
+  z-index: 2;
+}
+.abap-edit-ta::selection {
+  background: rgba(0, 112, 242, 0.28);
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
