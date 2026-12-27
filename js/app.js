@@ -3,6 +3,14 @@
  * Connects live to any compatible ABAP/ADT/abapGit GitHub repository.
  */
 import { loadGitHubRepo } from './github-loader.js';
+import { buildModelFromFileMap } from './abap-parser.js';
+import {
+  loadDrafts,
+  saveDrafts,
+  spliceMethodIntoClassSource,
+  buildSimpleUnifiedDiff,
+  syncDirtyFilesToGitHub,
+} from './github-sync.js';
 import {
   findLocalWhereUsed,
   findGlobalWhereUsed,
@@ -21,6 +29,8 @@ const RECENT_KEY = 'sap_bc_recent_repos_v1';
 const TOKEN_KEY = 'sap_bc_gh_token_v1';
 
 let MODEL = { oo: {}, ddic: {}, segw: [], fileMap: {}, sandboxSeed: null };
+let ORIGINAL_FILES = {};
+let DIRTY_FILES = {};
 let DB = new HanaDB();
 let RUNTIME = new AbapRuntime(MODEL, DB);
 let REPO_META = { owner: 'plagur2', repo: 'abap-ado-transport-sync', branch: 'main', commitSha: '', fileCount: 0 };
@@ -41,6 +51,7 @@ function createSession(tcode = 'SE24') {
     jumpLine: 0,
     foldedStarts: new Set(),
     wordWrap: false,
+    editMode: false,
     findOpen: false,
     findQuery: '',
     methodFilter: '',
@@ -461,7 +472,7 @@ function renderSidebar() {
       html += `<div class="row" style="gap:2px;flex-wrap:nowrap">
         ${o.methods.length ? `<button data-toggle-tree="${o.name}" class="fold-btn" title="Expand methods">${isExp ? '−' : '+'}</button>` : '<span style="width:13px"></span>'}
         <button data-open-oo="${o.name}" class="tree-item mono ${isAct ? 'active' : ''}">
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(o.name)}</span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${o.files?.some(f => f in DIRTY_FILES) ? '<span style="color:var(--warning)" title="Modified locally">&#9679; </span>' : ''}${esc(o.name)}</span>
           <span style="opacity:0.75;font-size:10px">${o.kind}</span>
         </button>
       </div>`;
@@ -649,7 +660,7 @@ function renderSe24() {
         ${m.description ? `<div class="muted">${esc(m.description)}</div>` : ''}
       </div>
       ${s.showSignature ? renderSignatureTable(obj, m) : ''}
-      ${renderAbapEditor({
+      ${s.editMode ? renderEditableAbapPanel(`Change Mode: ${obj.name}=>${m.name}`, m.code || '') : renderAbapEditor({
         code: m.code || '* Interface method declaration — no implementation body.',
         model: MODEL,
         title: `ABAP Editor: ${obj.name}=>${m.name}`,
@@ -701,10 +712,11 @@ function renderSe24() {
   if (s.viewMode !== 'form' || obj.kind === 'PROG') {
     const code = getActiveEditorCode();
     const findCnt = s.findQuery ? (code.match(new RegExp(s.findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi')) || []).length : 0;
-    return html + renderAbapEditor({
+    const edTitle = `${obj.name} — ${s.viewMode === 'section' ? s.sectionName + ' SECTION' : s.viewMode}`;
+    return html + (s.editMode ? renderEditableAbapPanel(`Change Mode: ${edTitle}`, code) : renderAbapEditor({
       code,
       model: MODEL,
-      title: `${obj.name} — ${s.viewMode === 'section' ? s.sectionName + ' SECTION' : s.viewMode}`,
+      title: edTitle,
       selectedToken: s.selectedToken,
       jumpLine: s.jumpLine,
       foldedStarts: s.foldedStarts,
@@ -712,7 +724,7 @@ function renderSe24() {
       findOpen: s.findOpen,
       findQuery: s.findQuery,
       findCount: findCnt,
-    }) + `</div>`;
+    })) + `</div>`;
   }
 
   // SE24 Tabs
@@ -906,10 +918,65 @@ function renderEasyAccess() {
   </div>`;
 }
 
+function renderEditableAbapPanel(title, code) {
+  return `<div class="editor-shell">
+    <div class="editor-bar">
+      <strong>&#9998; ${esc(title)}</strong>
+      <div class="row">
+        <button id="btn-save-edit" class="sap-btn-primary">&#128190; Save to Workspace (Live F8)</button>
+        <button id="btn-cancel-edit" class="sap-btn">Switch to Display</button>
+      </div>
+    </div>
+    <textarea id="abap-change-textarea" class="sap-input mono" spellcheck="false" style="width:100%;min-height:420px;border:none;border-radius:0;padding:10px 12px;line-height:1.5;font-size:12.5px">${esc(code)}</textarea>
+  </div>`;
+}
+
+function getActiveEditableFilePath() {
+  const s = cur();
+  if (s.tcode === 'SE11') {
+    const d = MODEL.ddic[s.ddicName];
+    return d?.ddlFile || d?.file || '';
+  }
+  const obj = MODEL.oo[s.objectName];
+  if (!obj) return '';
+  if (s.viewMode === 'localsDef') return obj.files.find(f => f.endsWith('.locals_def.abap')) || '';
+  if (s.viewMode === 'localsImp') return obj.files.find(f => f.endsWith('.locals_imp.abap')) || '';
+  if (s.viewMode === 'testClasses') return obj.files.find(f => f.endsWith('.testclasses.abap')) || '';
+  return obj.files[0] || '';
+}
+
+function rebuildModelWithDirtyFiles() {
+  const merged = { ...ORIGINAL_FILES };
+  for (const [p, content] of Object.entries(DIRTY_FILES)) {
+    if (content === null) delete merged[p];
+    else merged[p] = content;
+  }
+  MODEL = buildModelFromFileMap(merged);
+  RUNTIME = new AbapRuntime(MODEL, DB);
+  saveDrafts(REPO_META.owner, REPO_META.repo, REPO_META.branch, DIRTY_FILES);
+  updateSyncToolbarButton();
+}
+
+function updateSyncToolbarButton() {
+  const cnt = Object.keys(DIRTY_FILES).length;
+  const btn = document.getElementById('btn-push-gh');
+  if (!btn) return;
+  btn.classList.toggle('hidden', cnt === 0);
+  btn.textContent = `\u21E7 Sync to GitHub (${cnt})`;
+  btn.className = cnt > 0 ? 'sap-btn-primary' : 'sap-btn hidden';
+
+  const edBtn = document.getElementById('btn-edit-mode');
+  if (edBtn) {
+    edBtn.className = cur().editMode ? 'sap-btn-primary' : 'sap-btn';
+    edBtn.textContent = cur().editMode ? '\u270E Editing (Ctrl+F1)' : '\u270E Change (Ctrl+F1)';
+  }
+}
+
 function render() {
   const s = cur();
-  document.getElementById('tcode-input').placeholder = s.tcode === 'SESSION_MANAGER' ? 'SE11, SE24, SEGW' : '/nSE11 or /oSE11';
+  document.getElementById('tcode-input').placeholder = s.tcode === 'SESSION_MANAGER' ? 'SE11, SE24, SEGW, SE16N' : '/nSE11 or /oSE11';
   document.getElementById('btn-back').disabled = !s.history.length;
+  updateSyncToolbarButton();
 
   renderSessionBar();
   renderSidebar();
@@ -985,6 +1052,24 @@ function bindDynamicControls() {
       setTimeout(() => btnCopy.textContent = 'Copy ABAP', 1300);
     }
   };
+
+  const btnSaveEdit = document.getElementById('btn-save-edit');
+  if (btnSaveEdit) btnSaveEdit.onclick = () => {
+    const newCode = document.getElementById('abap-change-textarea')?.value ?? '';
+    const filePath = getActiveEditableFilePath();
+    if (!filePath) return;
+    if (s.tcode === 'SE24' && s.activeMethod) {
+      const full = MODEL.fileMap[filePath] || '';
+      DIRTY_FILES[filePath] = spliceMethodIntoClassSource(full, s.activeMethod, newCode);
+    } else {
+      DIRTY_FILES[filePath] = newCode;
+    }
+    rebuildModelWithDirtyFiles();
+    setStatus('success', `Saved changes to ${filePath} in workspace — press F8 to execute updated ABAP or Sync to GitHub.`);
+    render();
+  };
+  const btnCancelEdit = document.getElementById('btn-cancel-edit');
+  if (btnCancelEdit) btnCancelEdit.onclick = () => { s.editMode = false; render(); };
 
   // SE24 F8 Runner controls
   const rMethSel = document.getElementById('runner-method-select');
@@ -1362,6 +1447,15 @@ document.addEventListener('dblclick', (e) => {
 
 // Keyboard shortcuts (F3 Back, F8 Run, Ctrl+F Find, Ctrl+Shift+F Repo Search, Ctrl+Shift+F3 Where-Used, Ctrl+G Go to Line)
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'F1' && e.ctrlKey) {
+    e.preventDefault();
+    cur().editMode = !cur().editMode;
+    if (cur().editMode && cur().tcode === 'SE24' && cur().viewMode === 'form' && !cur().activeMethod) {
+      cur().viewMode = 'source';
+    }
+    render();
+    return;
+  }
   if (e.key === 'F8') {
     e.preventDefault();
     if (cur().tcode === 'SE24' && cur().viewMode === 'runner') executeCurrentRunnerMethod();
@@ -1416,6 +1510,70 @@ document.getElementById('btn-run-f8').onclick = () => {
   else openSe24Runner();
 };
 document.getElementById('btn-se16n').onclick = () => executeCommand(cur().tcode === 'SESSION_MANAGER' ? 'SE16N' : '/nSE16N');
+document.getElementById('btn-edit-mode').onclick = () => {
+  cur().editMode = !cur().editMode;
+  if (cur().editMode && cur().tcode === 'SE24' && cur().viewMode === 'form' && !cur().activeMethod) {
+    cur().viewMode = 'source';
+  }
+  render();
+};
+
+// Sync to GitHub Modal
+const syncModal = document.getElementById('sync-modal');
+document.getElementById('btn-push-gh').onclick = () => {
+  const entries = Object.entries(DIRTY_FILES);
+  const sum = document.getElementById('sync-files-summary');
+  sum.innerHTML = entries.map(([path, content]) => {
+    const diff = buildSimpleUnifiedDiff(path, ORIGINAL_FILES[path] || '', content || '');
+    return `<details class="sap-panel sap-panel-pad" open><summary class="mono" style="cursor:pointer;font-weight:700">${esc(path)} (${content === null ? 'DELETE' : (ORIGINAL_FILES[path] ? 'MODIFIED' : 'NEW')})</summary><pre class="diff-view mono">${esc(diff)}</pre></details>`;
+  }).join('');
+  syncModal.classList.remove('hidden');
+};
+document.getElementById('btn-close-sync').onclick = () => syncModal.classList.add('hidden');
+document.getElementById('btn-cancel-sync').onclick = () => syncModal.classList.add('hidden');
+document.getElementById('btn-discard-all').onclick = () => {
+  if (!confirm('Discard all unsaved local drafts?')) return;
+  DIRTY_FILES = {};
+  rebuildModelWithDirtyFiles();
+  syncModal.classList.add('hidden');
+  setStatus('info', 'Discarded all local drafts and restored GitHub HEAD.');
+  render();
+};
+document.getElementById('sync-form').onsubmit = async e => {
+  e.preventDefault();
+  const msg = document.getElementById('inp-sync-msg').value.trim();
+  const newBr = document.getElementById('inp-sync-branch').value.trim();
+  const openPr = document.getElementById('chk-sync-pr').checked;
+  const token = sessionStorage.getItem(TOKEN_KEY) || '';
+  try {
+    setStatus('info', `Syncing ${Object.keys(DIRTY_FILES).length} file(s) to GitHub...`);
+    renderStatusBar();
+    const res = await syncDirtyFilesToGitHub({
+      owner: REPO_META.owner,
+      repo: REPO_META.repo,
+      branch: REPO_META.branch,
+      token,
+      dirtyFiles: DIRTY_FILES,
+      commitMessage: msg,
+      newBranch: newBr,
+      openPr,
+    });
+    for (const [p, c] of Object.entries(DIRTY_FILES)) {
+      if (c === null) delete ORIGINAL_FILES[p];
+      else ORIGINAL_FILES[p] = c;
+    }
+    DIRTY_FILES = {};
+    rebuildModelWithDirtyFiles();
+    syncModal.classList.add('hidden');
+    setStatus('success', res.prUrl
+      ? `Synced ${res.fileCount} file(s) to ${res.branch} and opened PR: ${res.prUrl}`
+      : `Committed ${res.fileCount} file(s) to ${res.branch} (${res.commitSha.slice(0, 7)}).`);
+    render();
+  } catch (err) {
+    setStatus('error', err.message);
+    renderStatusBar();
+  }
+};
 document.getElementById('btn-close-dock').onclick = () => { app.dock.open = false; renderDock(); };
 document.getElementById('btn-theme').onclick = () => document.documentElement.classList.toggle('dark');
 document.getElementById('sidebar-filter').oninput = e => { cur().sidebarFilter = e.target.value; renderSidebar(); };
@@ -1498,7 +1656,9 @@ async function connectRepository({ owner, repo, branch, token = '', initialNav =
       owner, repo, branch, token,
       onProgress: msg => { setStatus('info', msg); renderStatusBar(); },
     });
-    MODEL = model;
+    ORIGINAL_FILES = { ...model.fileMap };
+    DIRTY_FILES = loadDrafts(owner, repo, branch);
+    MODEL = Object.keys(DIRTY_FILES).length ? buildModelFromFileMap({ ...ORIGINAL_FILES, ...DIRTY_FILES }) : model;
     REPO_META = meta;
     DB = new HanaDB({
       model: MODEL,

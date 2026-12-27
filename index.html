@@ -24,6 +24,8 @@
       <button id="btn-global-find" class="sap-btn" title="Repository Code Scanner (Ctrl+Shift+F)">&#128196; Repo Search</button>
       <button id="btn-hierarchy" class="sap-btn" title="Class / Interface Type Hierarchy">Type Hierarchy</button>
       <button id="btn-run-f8" class="sap-btn-back" title="SE24 Test/Execute Method with Local HANA DB (F8)">&#9654; Run (F8)</button>
+      <button id="btn-edit-mode" class="sap-btn" title="Toggle Display / Change Mode (Ctrl+F1)">&#9998; Change (Ctrl+F1)</button>
+      <button id="btn-push-gh" class="sap-btn hidden" title="Review diff and sync modified files to GitHub">&#8679; Sync to GitHub (0)</button>
       <button id="btn-se16n" class="sap-btn" title="Open Local HANA Data Browser &amp; SQL Console (SE16N)">&#128451; HANA DB (SE16N)</button>
     </div>
     <div class="row">
@@ -129,6 +131,40 @@
       </form>
       <div id="global-search-results" style="max-height:55vh;overflow:auto"></div>
     </div>
+  </div>
+</div>
+
+<!-- Sync Changes to GitHub Modal -->
+<div id="sync-modal" class="modal-backdrop hidden">
+  <div class="modal-box" style="max-width:720px">
+    <div class="modal-head">
+      <span>Sync Local ABAP Changes to GitHub</span>
+      <button id="btn-close-sync" class="sap-btn" style="padding:1px 7px">&times;</button>
+    </div>
+    <form id="sync-form" class="modal-body">
+      <div id="sync-files-summary" class="stack" style="max-height:36vh;overflow:auto"></div>
+      <label class="stack" style="gap:3px">
+        <strong>Commit Message</strong>
+        <input id="inp-sync-msg" type="text" class="sap-input mono" required value="feat: update ABAP code from SAP Blue Crystal Workbench" />
+      </label>
+      <div class="grid-2">
+        <label class="stack" style="gap:3px">
+          <strong>Target Branch (leave blank to commit to current branch)</strong>
+          <input id="inp-sync-branch" type="text" class="sap-input mono" placeholder="e.g. feat/my-abap-edit" />
+        </label>
+        <label class="row" style="align-self:end;padding-bottom:6px">
+          <input id="chk-sync-pr" type="checkbox" checked />
+          <strong>Open Pull Request (when creating a new branch)</strong>
+        </label>
+      </div>
+      <div class="row-between" style="padding-top:6px;border-top:1px solid var(--border)">
+        <button type="button" id="btn-discard-all" class="sap-btn" style="color:var(--error)">Discard All Local Drafts</button>
+        <div class="row">
+          <button type="button" id="btn-cancel-sync" class="sap-btn">Cancel</button>
+          <button type="submit" class="sap-btn-primary">&#8679; Push to GitHub</button>
+        </div>
+      </div>
+    </form>
   </div>
 </div>
 
