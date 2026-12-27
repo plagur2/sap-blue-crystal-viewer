@@ -407,3 +407,30 @@ table.alv tbody tr.row-highlight { background: var(--jump-bg) !important; }
   box-shadow: 0 8px 24px rgba(0, 30, 60, 0.28);
   font-size: 12px;
 }
+
+/* Phase 15: SAP GUI 800 Themes (SAP Quartz Light / Quartz Dark / Belize) */
+html.theme-quartz {
+  --bg: #f5f6f7;
+  --card: #ffffff;
+  --shell-bg: #354a5f;
+  --toolbar-bg: #eff1f3;
+  --sidebar: #f7f8f9;
+  --primary: #0070f2;
+  --primary-dark: #0057c2;
+  --border: #d9dfe5;
+  --grid-line: #e5e8ec;
+}
+html.theme-quartz .sap-shell { color: #ffffff; }
+html.theme-quartz .sap-shell .sap-btn,
+html.theme-quartz .sap-shell .sap-input { color: #1d2d3e; }
+
+html.theme-belize {
+  --bg: #eef4f9;
+  --shell-bg: #2f3c48;
+  --toolbar-bg: #e5eef6;
+  --primary: #3f5161;
+  --primary-dark: #25303a;
+}
+html.theme-belize .sap-shell { color: #ffffff; }
+html.theme-belize .sap-shell .sap-btn,
+html.theme-belize .sap-shell .sap-input { color: #1d2d3e; }

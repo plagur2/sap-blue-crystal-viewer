@@ -1,0 +1,33 @@
+name: Build Native Rust SAP Local Engine
+
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'native-engine/**' ]
+  pull_request:
+    paths: [ 'native-engine/**' ]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    strategy:
+      matrix:
+        os: [ macos-latest, ubuntu-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: native-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run Rust ABAP VM & SQLite tests
+        run: cargo test
+      - name: Build release binary
+        run: cargo build --release
+      - name: Upload native binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sap-local-engine-${{ matrix.os }}
+          path: |
+            native-engine/target/release/sap-local-engine
+            native-engine/target/release/sap-local-engine.exe

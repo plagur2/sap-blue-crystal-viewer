@@ -45,6 +45,7 @@ import {
   runBackgroundJob,
 } from './basis-tools.js';
 import { renderFioriPreview } from './rap-fiori.js';
+import { DEFAULT_SYSTEMS, NativeEngineClient, renderSapLogon800 } from './sap-logon-800.js';
 import {
   renderSe38,
   renderSe37,
@@ -70,7 +71,7 @@ async function ensureRuntimeLoaded() {
   return RUNTIME;
 }
 
-const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SM12', 'SU53', 'PFCG', 'SU01', 'ST05', 'SAT', 'SM30', 'SM37', 'SP01', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT', 'FIORI', 'ATC', 'CALLGRAPH', 'DIFF']);
+const VALID_TCODES = new Set(['LOGON', 'SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SM12', 'SU53', 'PFCG', 'SU01', 'ST05', 'SAT', 'SM30', 'SM37', 'SP01', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT', 'FIORI', 'ATC', 'CALLGRAPH', 'DIFF']);
 const MAX_SESSIONS = 6;
 const RECENT_KEY = 'sap_bc_recent_repos_v1';
 const TOKEN_KEY = 'sap_bc_gh_token_v1';
@@ -81,6 +82,8 @@ let DIRTY_FILES = {};
 let INACTIVE_FILES = new Set();
 let DB = new HanaDB();
 let RUNTIME = null;
+let NATIVE_CLIENT = new NativeEngineClient('http://127.0.0.1:8000');
+let LOGON_STATE = { systems: DEFAULT_SYSTEMS, selectedId: 'DEV', theme: 'blue-crystal' };
 let REPO_META = { owner: 'plagur2', repo: 'abap-ado-transport-sync', branch: 'main', commitSha: '', fileCount: 0 };
 
 function createSession(tcode = 'SE24') {
@@ -1007,6 +1010,7 @@ function renderEasyAccess() {
     <strong style="font-size:15px">SAP Easy Access — Display Workspace</strong>
     <div class="muted">You are at <code>SESSION_MANAGER</code>. Enter any transaction code directly in the top-left OK-Code box (no <code>/n</code> needed here). Once inside a transaction, prefix with <code>/n&lt;tcode&gt;</code> or <code>/o&lt;tcode&gt;</code>.</div>
     <div class="grid-2">
+      <button data-exec-cmd="LOGON" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">LOGON — SAP Logon 800 Launchpad</strong><div class="muted">Connect to local Native Rust/SQLite 3 engine (no JS runtime) &amp; switch GUI 800 themes.</div></button>
       <button data-exec-cmd="SE24" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE24 — Class Builder &amp; F8 Runner</strong><div class="muted">${Object.keys(MODEL.oo).length} OO classes/interfaces with live F8 execution.</div></button>
       <button data-exec-cmd="SE38" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE38 — ABAP Editor &amp; Reports</strong><div class="muted">Run executable programs with auto-generated Selection Screens.</div></button>
       <button data-exec-cmd="SE37" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE37 — Function Builder</strong><div class="muted">${Object.keys(MODEL.functionModules || {}).length} repo FM(s) + ${Object.keys(DB.mockFunctionModules || {}).length} mock FM(s) with F8 Single Test.</div></button>
@@ -1117,7 +1121,8 @@ function render() {
   renderDock();
 
   const main = document.getElementById('main-pane');
-  if (s.tcode === 'SESSION_MANAGER') main.innerHTML = renderEasyAccess();
+  if (s.tcode === 'LOGON') main.innerHTML = renderSapLogon800({ logonState: LOGON_STATE, nativeClient: NATIVE_CLIENT });
+  else if (s.tcode === 'SESSION_MANAGER') main.innerHTML = renderEasyAccess();
   else if (s.tcode === 'SE24') main.innerHTML = renderSe24();
   else if (s.tcode === 'SE11') main.innerHTML = renderSe11();
   else if (s.tcode === 'SE16N') main.innerHTML = renderSe16n({ db: DB, session: s, se16State: s.se16 });
@@ -1528,6 +1533,57 @@ function bindDynamicControls() {
     render();
   };
 
+  const btnLogonProbe = document.getElementById('btn-logon-probe');
+  if (btnLogonProbe) btnLogonProbe.onclick = async () => {
+    const sys = LOGON_STATE.systems.find(x => x.id === LOGON_STATE.selectedId) || LOGON_STATE.systems[0];
+    NATIVE_CLIENT = new NativeEngineClient(sys.endpoint || 'http://127.0.0.1:8000');
+    const info = await NATIVE_CLIENT.checkHealth();
+    setStatus(info ? 'success' : 'error', info
+      ? `Connected to Native Engine (${info.engine}, SQLite ${info.sqliteVersion}, repo=${info.repoDir}).`
+      : `Could not reach ${NATIVE_CLIENT.endpoint} — start sap-local-engine or sap_local_server.py first.`);
+    render();
+  };
+  const btnLogonConn = document.getElementById('btn-logon-connect');
+  if (btnLogonConn) btnLogonConn.onclick = async () => {
+    const sys = LOGON_STATE.systems.find(x => x.id === LOGON_STATE.selectedId) || LOGON_STATE.systems[0];
+    if (sys.mode === 'native') {
+      NATIVE_CLIENT = new NativeEngineClient(sys.endpoint);
+      const info = await NATIVE_CLIENT.checkHealth();
+      if (!info) {
+        setStatus('error', `Local Native Engine at ${sys.endpoint} is offline. Start native-engine first or choose WEB.`);
+        renderStatusBar();
+        return;
+      }
+      const files = await NATIVE_CLIENT.loadRepoFiles();
+      if (Object.keys(files).length) {
+        ORIGINAL_FILES = { ...files };
+        DIRTY_FILES = {};
+        MODEL = buildModelFromFileMap(files);
+        DB = new HanaDB({ model: MODEL, seed: MODEL.sandboxSeed, storageKey: `local_${sys.id}` });
+        RUNTIME = null;
+        REPO_META = { owner: 'local', repo: sys.id, branch: 'filesystem', commitSha: 'native', fileCount: Object.keys(files).length };
+        document.getElementById('repo-badge').textContent = `LOCAL:${sys.id} (SQLite ${info.sqliteVersion})`;
+      }
+      setStatus('success', `Logged onto ${sys.id} (${sys.client}/${sys.user}) backed by Native ${info.engine} + SQLite ${info.sqliteVersion}.`);
+    } else {
+      NATIVE_CLIENT.connected = false;
+      setStatus('info', `Logged onto ${sys.id} (Browser Fallback mode).`);
+    }
+    cur().tcode = 'SESSION_MANAGER';
+    initSessionDefaults(cur());
+    render();
+  };
+  const themeSel = document.getElementById('sap-theme-select');
+  if (themeSel) themeSel.onchange = e => {
+    LOGON_STATE.theme = e.target.value;
+    document.documentElement.classList.remove('dark', 'theme-quartz', 'theme-belize');
+    if (LOGON_STATE.theme === 'quartz') document.documentElement.classList.add('theme-quartz');
+    else if (LOGON_STATE.theme === 'quartz-dark') document.documentElement.classList.add('dark');
+    else if (LOGON_STATE.theme === 'belize') document.documentElement.classList.add('theme-belize');
+    setStatus('success', `Switched SAP GUI 800 theme to ${LOGON_STATE.theme}.`);
+    renderStatusBar();
+  };
+
   const fioriSel = document.getElementById('fiori-ddls-select');
   if (fioriSel) fioriSel.onchange = e => { s.fiori.ddlsName = e.target.value; render(); };
   const fioriSearch = document.getElementById('fiori-search');
@@ -1787,13 +1843,13 @@ function bindDynamicControls() {
     }
   };
   const sqlForm = document.getElementById('se16-sql-form');
-  if (sqlForm) sqlForm.onsubmit = e => {
+  if (sqlForm) sqlForm.onsubmit = async e => {
     e.preventDefault();
     const q = document.getElementById('se16-sql-input')?.value || '';
     s.se16.sqlQuery = q;
     s.se16.sqlError = '';
     try {
-      s.se16.sqlResult = DB.executeSql(q);
+      s.se16.sqlResult = NATIVE_CLIENT?.connected ? await NATIVE_CLIENT.executeSql(q) : DB.executeSql(q);
       setStatus('success', s.se16.sqlResult.message);
     } catch (err) {
       s.se16.sqlResult = null;
@@ -1908,6 +1964,13 @@ document.addEventListener('click', (e) => {
     });
     setStatus('info', `Selected method ${mname} — Double-click to move to its ABAP code.`);
     renderStatusBar();
+    return;
+  }
+
+  const logonRow = e.target.closest('[data-logon-row]');
+  if (logonRow) {
+    LOGON_STATE.selectedId = logonRow.dataset.logonRow;
+    render();
     return;
   }
 
@@ -2462,6 +2525,7 @@ document.getElementById('sync-form').onsubmit = async e => {
   }
 };
 document.getElementById('btn-close-dock').onclick = () => { app.dock.open = false; renderDock(); };
+document.getElementById('btn-sap-logon').onclick = () => executeCommand(cur().tcode === 'SESSION_MANAGER' ? 'LOGON' : '/nLOGON');
 document.getElementById('btn-theme').onclick = () => document.documentElement.classList.toggle('dark');
 document.getElementById('sidebar-filter').oninput = e => { cur().sidebarFilter = e.target.value; renderSidebar(); };
 document.getElementById('quick-jump').onchange = e => {
