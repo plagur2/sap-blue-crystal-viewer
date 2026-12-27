@@ -52,7 +52,10 @@
   <div class="workspace">
     <!-- SE80-Style Object Navigator Sidebar -->
     <aside class="sidebar">
-      <input id="sidebar-filter" type="text" class="sap-input" placeholder="Filter classes, methods, DDIC..." />
+      <div class="row" style="gap:4px">
+        <input id="sidebar-filter" type="text" class="sap-input" style="flex:1" placeholder="Filter objects..." />
+        <button id="btn-create-obj" class="sap-btn-primary" style="padding:3px 8px" title="Create new SE80 object (Class, Interface, Program, FM, DDIC, Message Class)">+ New</button>
+      </div>
       <div id="sidebar-tree" class="stack" style="gap:8px"></div>
     </aside>
 
@@ -165,6 +168,101 @@
         <div class="row">
           <button type="button" id="btn-cancel-sync" class="sap-btn">Cancel</button>
           <button type="submit" class="sap-btn-primary">&#8679; Push to GitHub</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Create New SE80 Object Modal -->
+<div id="create-obj-modal" class="modal-backdrop hidden">
+  <div class="modal-box">
+    <div class="modal-head">
+      <span>Create New SE80 Repository Object</span>
+      <button id="btn-close-create-obj" class="sap-btn" style="padding:1px 7px">&times;</button>
+    </div>
+    <form id="create-obj-form" class="modal-body">
+      <label class="stack" style="gap:3px">
+        <strong>Object Type</strong>
+        <select id="inp-new-kind" class="sap-input mono">
+          <option value="CLAS">SE24 — Global Class (CLAS)</option>
+          <option value="INTF">SE24 — Interface (INTF)</option>
+          <option value="CX">SE24 — Exception Class (ZCX_*)</option>
+          <option value="TEST">SE24 — ABAP Unit Test Class (FOR TESTING)</option>
+          <option value="PROG">SE38 — Executable Program / Report (PROG)</option>
+          <option value="FUNC">SE37 — Function Module &amp; Group (FUNC)</option>
+          <option value="TABL">SE11 — Transparent Table (TABL → Auto HANA)</option>
+          <option value="STRU">SE11 — Structure (STRU)</option>
+          <option value="TTYP">SE11 — Table Type (TTYP)</option>
+          <option value="DOMA">SE11 — Domain (DOMA)</option>
+          <option value="DTEL">SE11 — Data Element (DTEL)</option>
+          <option value="DDLS">SE11 — CDS View (DDLS)</option>
+          <option value="MSAG">SE91 — Message Class (MSAG)</option>
+        </select>
+      </label>
+      <div class="grid-2">
+        <label class="stack" style="gap:3px">
+          <strong>Object Name</strong>
+          <input id="inp-new-name" type="text" class="sap-input mono" required placeholder="ZCL_MY_NEW_CLASS" />
+        </label>
+        <label class="stack" style="gap:3px">
+          <strong>Package / Folder</strong>
+          <input id="inp-new-pkg" type="text" class="sap-input mono" value="core" />
+        </label>
+      </div>
+      <label class="stack" style="gap:3px">
+        <strong>Description</strong>
+        <input id="inp-new-desc" type="text" class="sap-input" placeholder="Short description" />
+      </label>
+      <label class="stack" style="gap:3px">
+        <strong>Fields / Row Type / Base Table (optional — for TABL/STRU: <code>ID:CHAR10:KEY,NAME:CHAR40,AMT:INT4</code>)</strong>
+        <input id="inp-new-fields" type="text" class="sap-input mono" placeholder="ID:CHAR10:KEY,NAME:CHAR40,AMOUNT:INT4" />
+      </label>
+      <div class="row-between" style="padding-top:6px;border-top:1px solid var(--border)">
+        <span class="muted">Creates abapGit/ADT files ready for F8 &amp; GitHub Sync</span>
+        <div class="row">
+          <button type="button" id="btn-cancel-create-obj" class="sap-btn">Cancel</button>
+          <button type="submit" class="sap-btn-primary">Create Object</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Add Method to Class Modal -->
+<div id="add-method-modal" class="modal-backdrop hidden">
+  <div class="modal-box">
+    <div class="modal-head">
+      <span>Add Method to Class</span>
+      <button id="btn-close-add-method" class="sap-btn" style="padding:1px 7px">&times;</button>
+    </div>
+    <form id="add-method-form" class="modal-body">
+      <div class="grid-2">
+        <label class="stack" style="gap:3px">
+          <strong>Method Name</strong>
+          <input id="inp-meth-name" type="text" class="sap-input mono" required placeholder="calculate_total" />
+        </label>
+        <label class="stack" style="gap:3px">
+          <strong>Level &amp; Visibility</strong>
+          <div class="row">
+            <select id="inp-meth-level" class="sap-input"><option value="Instance">Instance</option><option value="Static">Static</option></select>
+            <select id="inp-meth-vis" class="sap-input"><option value="PUBLIC">PUBLIC</option><option value="PROTECTED">PROTECTED</option><option value="PRIVATE">PRIVATE</option></select>
+          </div>
+        </label>
+      </div>
+      <label class="stack" style="gap:3px">
+        <strong>Parameters (comma-separated ABAP signature clauses)</strong>
+        <input id="inp-meth-params" type="text" class="sap-input mono" value="IMPORTING iv_input TYPE string, RETURNING VALUE(rv_result) TYPE string" />
+      </label>
+      <label class="stack" style="gap:3px">
+        <strong>Raising Exception (optional)</strong>
+        <input id="inp-meth-raising" type="text" class="sap-input mono" placeholder="zcx_ado_cts_error" />
+      </label>
+      <div class="row-between" style="padding-top:6px;border-top:1px solid var(--border)">
+        <span class="muted">Inserts declaration + METHOD/ENDMETHOD stub</span>
+        <div class="row">
+          <button type="button" id="btn-cancel-add-method" class="sap-btn">Cancel</button>
+          <button type="submit" class="sap-btn-primary">Add Method</button>
         </div>
       </div>
     </form>
