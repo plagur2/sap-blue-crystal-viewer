@@ -587,6 +587,157 @@ export function discoverSegwServices(oo) {
   return services;
 }
 
+export function parseProgramSelectionScreen(code) {
+  const params = [];
+  for (const { stmt, line } of splitAbapStatements(code || '')) {
+    const mPar = stmt.match(/^PARAMETERS?\s*:?\s*([a-zA-Z_][a-zA-Z0-9_]*)\s+(?:TYPE|LIKE)\s+([^\s.]+)([\s\S]*)$/i);
+    if (mPar) {
+      const tail = mPar[3] || '';
+      const defM = tail.match(/\bDEFAULT\s+('[^']*'|\S+)/i);
+      const isCheck = /\bAS\s+CHECKBOX\b/i.test(tail);
+      params.push({
+        name: mPar[1].toUpperCase(),
+        kind: isCheck ? 'CHECKBOX' : 'PARAMETER',
+        type: mPar[2].toUpperCase(),
+        default: defM ? defM[1].replace(/^'|'$/g, '') : '',
+        obligatory: /\bOBLIGATORY\b/i.test(tail),
+        line,
+      });
+      continue;
+    }
+    const mSo = stmt.match(/^SELECT-OPTIONS\s*:?\s*([a-zA-Z_][a-zA-Z0-9_]*)\s+FOR\s+([^\s.]+)/i);
+    if (mSo) {
+      params.push({
+        name: mSo[1].toUpperCase(),
+        kind: 'SELECT-OPTION',
+        type: mSo[2].toUpperCase(),
+        default: '',
+        obligatory: /\bOBLIGATORY\b/i.test(stmt),
+        line,
+      });
+    }
+  }
+  return params;
+}
+
+export function parseFunctionModules(fileMap) {
+  const fugr = {};
+  const functionModules = {};
+  for (const [path, text] of Object.entries(fileMap)) {
+    if (path.endsWith('.fugr.xml')) {
+      const fgName = path.split('/').pop().replace(/\.fugr\.xml$/i, '').toUpperCase();
+      fugr[fgName] = {
+        name: fgName,
+        description: xmlTag(text, 'AREAT') || fgName,
+        modules: [],
+        file: path,
+      };
+    }
+  }
+  for (const [path, text] of Object.entries(fileMap)) {
+    const m = path.match(/\/?([^/]+)\.fugr\.([^/]+)\.abap$/i);
+    if (!m) continue;
+    const fgName = m[1].toUpperCase();
+    const fmFile = m[2].toUpperCase();
+    const fnMatch = text.match(/^\s*FUNCTION\s+([a-zA-Z0-9_\/]+)\s*\./im);
+    const fmName = fnMatch ? fnMatch[1].toUpperCase() : fmFile;
+    if (!fugr[fgName]) fugr[fgName] = { name: fgName, description: fgName, modules: [], file: path };
+    if (!fugr[fgName].modules.includes(fmName)) fugr[fgName].modules.push(fmName);
+
+    // Parse ABAP FM header comments ("* IMPORTING / EXPORTING / CHANGING / TABLES)
+    const parameters = [];
+    let curKind = '';
+    for (const ln of text.split(/\r?\n/)) {
+      const km = ln.match(/^"\*+\s*(IMPORTING|EXPORTING|CHANGING|TABLES|EXCEPTIONS)\b/i);
+      if (km) { curKind = km[1].toUpperCase(); continue; }
+      if (curKind && curKind !== 'EXCEPTIONS') {
+        const pm = ln.match(/^"\*+\s*(?:VALUE\(\s*([^)]+)\s*\)|REFERENCE\(\s*([^)]+)\s*\)|([A-Z0-9_]+))\s+(?:TYPE|LIKE|STRUCTURE)\s+([^\s.]+)/i);
+        if (pm) {
+          parameters.push({
+            name: (pm[1] || pm[2] || pm[3]).toUpperCase(),
+            kind: curKind,
+            type: pm[4].toUpperCase(),
+            optional: /\bOPTIONAL\b|\bDEFAULT\b/i.test(ln),
+          });
+        }
+      }
+      if (/^\s*ENDFUNCTION\s*\./i.test(ln)) break;
+    }
+
+    // Extract body between FUNCTION ... and ENDFUNCTION.
+    const bodyM = text.match(/FUNCTION\s+[a-zA-Z0-9_\/]+\s*\.([\s\S]*?)ENDFUNCTION\s*\./i);
+    const code = bodyM ? bodyM[1].trim() : text;
+    functionModules[fmName] = {
+      name: fmName,
+      fugr: fgName,
+      description: `Function Module ${fmName} (${fgName})`,
+      parameters,
+      code,
+      fullSource: text,
+      file: path,
+    };
+  }
+  return { fugr, functionModules };
+}
+
+export function parseMessageClasses(fileMap) {
+  const msag = {};
+  for (const [path, text] of Object.entries(fileMap)) {
+    if (!path.endsWith('.msag.xml')) continue;
+    const name = (xmlTag(text, 'ARBGB') || path.split('/').pop().replace(/\.msag\.xml$/i, '')).toUpperCase();
+    const messages = xmlBlocks(text, 'T100').map(b => ({
+      num: xmlTag(b, 'MSGNR') || '000',
+      text: xmlTag(b, 'TEXT') || '',
+    }));
+    msag[name] = {
+      name,
+      description: xmlTag(text, 'STEXT') || name,
+      messages,
+      file: path,
+    };
+  }
+  return msag;
+}
+
+export function discoverEnhancements(fileMap, oo) {
+  const spots = [];
+  const badis = [];
+  for (const [path, text] of Object.entries(fileMap)) {
+    if (path.endsWith('.enhs.xml')) {
+      const name = path.split('/').pop().replace(/\.enhs\.xml$/i, '').toUpperCase();
+      spots.push({ name, description: xmlTag(text, 'SHORTTEXT') || name, file: path });
+    } else if (path.endsWith('.enho.xml')) {
+      const name = path.split('/').pop().replace(/\.enho\.xml$/i, '').toUpperCase();
+      badis.push({
+        name,
+        badiInterface: xmlTag(text, 'INTERFACE_NAME') || '',
+        implClass: xmlTag(text, 'IMPL_CLASS') || '',
+        description: xmlTag(text, 'SHORTTEXT') || name,
+        file: path,
+      });
+    }
+  }
+  // Auto-discover BAdI interfaces and implementing classes from OO model
+  for (const obj of Object.values(oo)) {
+    if (obj.kind !== 'CLAS') continue;
+    for (const intf of obj.interfaces || []) {
+      const iname = intf.name.toUpperCase();
+      if (iname.includes('BADI') || iname.startsWith('IF_EX_')) {
+        if (!badis.some(b => b.badiInterface === iname && b.implClass === obj.name)) {
+          badis.push({
+            name: `${obj.name} (${iname})`,
+            badiInterface: iname,
+            implClass: obj.name,
+            description: obj.description || `Implements ${iname}`,
+            file: obj.files?.[0] || '',
+          });
+        }
+      }
+    }
+  }
+  return { spots, badis };
+}
+
 export function buildModelFromFileMap(fileMap) {
   const oo = {};
   for (const [path, text] of Object.entries(fileMap)) {
@@ -596,6 +747,9 @@ export function buildModelFromFileMap(fileMap) {
       const lImp = fileMap[path.replace(/\.clas\.abap$/, '.clas.locals_imp.abap')] || '';
       const tCls = fileMap[path.replace(/\.clas\.abap$/, '.clas.testclasses.abap')] || '';
       const obj = parseOoObject(path, text, xmlStr, lDef, lImp, tCls);
+      if (obj.kind === 'PROG') {
+        obj.selectionScreen = parseProgramSelectionScreen(text);
+      }
       oo[obj.name] = obj;
     }
   }
@@ -618,6 +772,9 @@ export function buildModelFromFileMap(fileMap) {
 
   const ddic = parseDdicFiles(fileMap);
   const segw = discoverSegwServices(oo);
+  const { fugr, functionModules } = parseFunctionModules(fileMap);
+  const msag = parseMessageClasses(fileMap);
+  const enhancements = discoverEnhancements(fileMap, oo);
 
   // Auto-discover optional local HANA sandbox seed file from the connected repo
   let sandboxSeed = null;
@@ -626,5 +783,5 @@ export function buildModelFromFileMap(fileMap) {
     try { sandboxSeed = JSON.parse(fileMap[seedKey]); } catch { sandboxSeed = null; }
   }
 
-  return { oo, ddic, segw, fileMap, sandboxSeed, sandboxSeedPath: seedKey || '' };
+  return { oo, ddic, segw, fugr, functionModules, msag, enhancements, fileMap, sandboxSeed, sandboxSeedPath: seedKey || '' };
 }

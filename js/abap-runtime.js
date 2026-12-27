@@ -449,6 +449,7 @@ export class AbapRuntime {
         instance,
         args: normalizeRowKeys(inputs),
       });
+      this._flushAppLogs();
       return {
         ok: true,
         className: clsUp,
@@ -468,6 +469,7 @@ export class AbapRuntime {
         logs: [...this.logs],
       };
     } catch (err) {
+      this._flushAppLogs();
       if (err instanceof FlowSignal && (err.kind === 'EXCEPTION' || err.kind === 'MESSAGE_CANCEL')) {
         const excObj = err.payload;
         let errText = '';
@@ -483,10 +485,12 @@ export class AbapRuntime {
         } else {
           errText = String(excObj || 'ABAP Exception raised');
         }
+        const excType = err.kind === 'MESSAGE_CANCEL' ? 'RAISING CANCEL (BAdI Block)' : (excObj?.className || 'CX_ROOT');
+        this._recordDump(excType, `${clsUp}=>${meth.name}`, errText);
         return {
           ok: false,
           abapException: true,
-          exceptionType: err.kind === 'MESSAGE_CANCEL' ? 'RAISING CANCEL (BAdI Block)' : (excObj?.className || 'CX_ROOT'),
+          exceptionType: excType,
           exceptionAttrs: excObj?.attrs ? deepClone(excObj.attrs) : null,
           error: errText,
           sy: { ...this.sy },
@@ -499,6 +503,7 @@ export class AbapRuntime {
           logs: [...this.logs],
         };
       }
+      this._recordDump('RUNTIME_ERROR', `${clsUp}=>${meth.name}`, err.message || String(err));
       return {
         ok: false,
         error: err.message || String(err),
@@ -514,6 +519,152 @@ export class AbapRuntime {
         logs: [...this.logs],
       };
     }
+  }
+
+  _recordDump(exceptionType, source, error) {
+    if (!this.db) return;
+    if (!this.db.runtimeDumps) this.db.runtimeDumps = [];
+    this.db.runtimeDumps.unshift({
+      exceptionType,
+      source,
+      error,
+      sySubrc: this.sy?.SUBRC ?? 0,
+      callTrace: [...this.callTrace],
+      timestamp: new Date().toLocaleTimeString(),
+    });
+    if (this.db.runtimeDumps.length > 50) this.db.runtimeDumps.length = 50;
+  }
+
+  _flushAppLogs() {
+    if (!this.db || !this.logs.length) return;
+    if (!this.db.appLogs) this.db.appLogs = [];
+    const ts = new Date().toLocaleTimeString();
+    for (const l of this.logs) {
+      this.db.appLogs.unshift({ ...l, timestamp: ts });
+    }
+    if (this.db.appLogs.length > 200) this.db.appLogs.length = 200;
+  }
+
+  /**
+   * Execute an SE38 Executable Program (PROG) with Selection Screen parameters.
+   */
+  executeProgram({ progName, params = {} }) {
+    const t0 = nowMs();
+    this.steps = 0; this.callDepth = 0; this.callTrace = []; this.logs = [];
+    this.externalCalls = []; this.writeOutput = []; this.sy = this._defaultSy();
+    this.db.clearRunTraces();
+
+    const up = String(progName || '').toUpperCase();
+    const prog = this.model?.oo?.[up];
+    if (!prog || prog.kind !== 'PROG') {
+      return { ok: false, error: `Program ${up} not found.`, durationMs: 0, writeOutput: [] };
+    }
+    const locals = normalizeRowKeys(params);
+    // Strip declarative REPORT / PARAMETERS / SELECT-OPTIONS / START-OF-SELECTION lines and run body
+    const execLines = (prog.fullSource || '').split(/\r?\n/).filter(ln => {
+      const t = ln.trim().toUpperCase();
+      return !/^(REPORT|PROGRAM|TABLES|PARAMETERS|SELECT-OPTIONS|START-OF-SELECTION|END-OF-SELECTION|INITIALIZATION)\b/.test(t);
+    });
+    const ctx = {
+      className: up,
+      methodName: 'START-OF-SELECTION',
+      instance: null,
+      locals,
+      fieldSymbols: {},
+      forms: {},
+      params: [],
+      supplied: new Set(Object.keys(locals)),
+    };
+    try {
+      this._execBlock(parseMethodBlocks(execLines.join('\n')), ctx);
+      this._flushAppLogs();
+      return {
+        ok: true,
+        progName: up,
+        sy: { ...this.sy },
+        durationMs: +(nowMs() - t0).toFixed(2),
+        steps: this.steps,
+        sqlTrace: [...this.db.sqlTrace],
+        mutations: [...this.db.mutations],
+        writeOutput: [...this.writeOutput],
+        logs: [...this.logs],
+      };
+    } catch (err) {
+      this._flushAppLogs();
+      const msg = err instanceof FlowSignal ? (err.payload?.message || err.kind) : (err.message || String(err));
+      if (err instanceof FlowSignal && err.kind === 'RETURN') {
+        return { ok: true, progName: up, sy: { ...this.sy }, durationMs: +(nowMs() - t0).toFixed(2), steps: this.steps, sqlTrace: [...this.db.sqlTrace], mutations: [...this.db.mutations], writeOutput: [...this.writeOutput], logs: [...this.logs] };
+      }
+      this._recordDump('PROG_RUNTIME_ERROR', up, msg);
+      return { ok: false, progName: up, error: msg, sy: { ...this.sy }, durationMs: +(nowMs() - t0).toFixed(2), sqlTrace: [...this.db.sqlTrace], mutations: [...this.db.mutations], writeOutput: [...this.writeOutput], logs: [...this.logs] };
+    }
+  }
+
+  /**
+   * Execute an SE37 Function Module (repo ABAP FM or declarative seed mock).
+   */
+  executeFunctionModule({ fmName, inputs = {} }) {
+    const t0 = nowMs();
+    this.steps = 0; this.callDepth = 0; this.callTrace = []; this.logs = [];
+    this.externalCalls = []; this.writeOutput = []; this.sy = this._defaultSy();
+    this.db.clearRunTraces();
+
+    const up = String(fmName || '').toUpperCase();
+    const normIn = normalizeRowKeys(inputs);
+    const repoFm = this.model?.functionModules?.[up];
+    if (repoFm && repoFm.code) {
+      const locals = deepClone(normIn);
+      const fmCtx = {
+        className: repoFm.fugr || up,
+        methodName: up,
+        instance: null,
+        locals,
+        fieldSymbols: {},
+        forms: {},
+        params: repoFm.parameters || [],
+        supplied: new Set(Object.keys(locals)),
+      };
+      try {
+        this._execBlock(parseMethodBlocks(repoFm.code), fmCtx);
+      } catch (err) {
+        if (!(err instanceof FlowSignal && err.kind === 'RETURN')) {
+          this._flushAppLogs();
+          const msg = err instanceof FlowSignal ? (err.payload?.message || err.kind) : (err.message || String(err));
+          this._recordDump('FM_RUNTIME_ERROR', `FM:${up}`, msg);
+          return { ok: false, error: msg, sy: { ...this.sy }, durationMs: +(nowMs() - t0).toFixed(2), exporting: {}, changing: {}, tables: {}, writeOutput: [...this.writeOutput] };
+        }
+      }
+      this._flushAppLogs();
+      const exporting = {}, changing = {}, tables = {};
+      for (const p of repoFm.parameters || []) {
+        if (p.kind === 'EXPORTING') exporting[p.name] = locals[p.name];
+        else if (p.kind === 'CHANGING') changing[p.name] = locals[p.name];
+        else if (p.kind === 'TABLES') tables[p.name] = locals[p.name];
+      }
+      if (!Object.keys(exporting).length) {
+        for (const [k, v] of Object.entries(locals)) {
+          if (!(k in normIn)) exporting[k] = v;
+        }
+      }
+      return {
+        ok: true, fmName: up, exporting, changing, tables,
+        sy: { ...this.sy }, durationMs: +(nowMs() - t0).toFixed(2),
+        sqlTrace: [...this.db.sqlTrace], mutations: [...this.db.mutations],
+        writeOutput: [...this.writeOutput], logs: [...this.logs],
+      };
+    }
+    const mockRes = this.db.executeMockFunctionModule(up, normIn);
+    if (mockRes) {
+      this.sy.SUBRC = mockRes.subrc;
+      if (mockRes.log) this.logs.push(mockRes.log);
+      this._flushAppLogs();
+      return {
+        ok: true, fmName: up, exporting: mockRes.importing, changing: mockRes.changing, tables: mockRes.tables,
+        sy: { ...this.sy }, durationMs: +(nowMs() - t0).toFixed(2),
+        sqlTrace: [], mutations: [], writeOutput: [], logs: [...this.logs],
+      };
+    }
+    return { ok: false, error: `Function Module ${up} not found in repository or seed mocks.`, durationMs: 0 };
   }
 
   instantiateClass(className, ctorArgs = {}) {
@@ -1172,6 +1323,28 @@ export class AbapRuntime {
     if (mRaise) {
       const excObj = this.evalExpr(mRaise[1].trim(), ctx);
       throw new FlowSignal('EXCEPTION', excObj);
+    }
+
+    // MESSAGE e001(zmsg) [WITH v1 v2 v3 v4] [RAISING cancel]
+    const mMsgCls = s.match(/^MESSAGE\s+([EISWA])(\d{3})\(\s*([a-zA-Z0-9_\/]+)\s*\)(?:\s+WITH\s+([\s\S]+?))?(?:\s+RAISING\s+(\S+))?$/i);
+    if (mMsgCls) {
+      const msgType = mMsgCls[1].toUpperCase();
+      const msgNum = mMsgCls[2];
+      const msgClass = mMsgCls[3].toUpperCase();
+      const raising = (mMsgCls[5] || '').toUpperCase();
+      const entry = this.model?.msag?.[msgClass]?.messages?.find(m => m.num === msgNum);
+      let msgText = entry ? entry.text : `${msgClass} ${msgNum}`;
+      if (mMsgCls[4]) {
+        const vals = mMsgCls[4].trim().split(/\s+/).map(tok => String(this.evalExpr(tok, ctx)));
+        vals.forEach((v, idx) => {
+          msgText = msgText.replace(new RegExp(`&${idx + 1}`, 'g'), v);
+        });
+        let vi = 0;
+        msgText = msgText.replace(/&(?!\d)/g, () => vals[vi++] ?? '');
+      }
+      this.logs.push({ msgty: msgType, message: msgText, source: `${ctx.className}=>${ctx.methodName}` });
+      if (raising) throw new FlowSignal('MESSAGE_CANCEL', { message: msgText, msgType, raising });
+      return;
     }
 
     // MESSAGE expr TYPE 'E' RAISING cancel

@@ -23,6 +23,18 @@ import {
 import { esc, renderAbapEditor, computeFoldRanges } from './editor.js';
 import { HanaDB } from './hana-db.js';
 import { renderSe24TestRunner, renderSe16n } from './runner-ui.js';
+import {
+  renderSe38,
+  renderSe37,
+  renderSe91,
+  renderSe18Se19,
+  renderSt22,
+  renderSlg1,
+  renderSm59,
+  prettyPrintAbap,
+  checkAbapSyntax,
+  generateAbapPattern,
+} from './workbench-tx.js';
 
 let _runtimeMod = null;
 async function ensureRuntimeLoaded() {
@@ -33,7 +45,7 @@ async function ensureRuntimeLoaded() {
   return RUNTIME;
 }
 
-const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N']);
+const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59']);
 const MAX_SESSIONS = 6;
 const RECENT_KEY = 'sap_bc_recent_repos_v1';
 const TOKEN_KEY = 'sap_bc_gh_token_v1';
@@ -75,6 +87,9 @@ function createSession(tcode = 'SE24') {
     expandedTree: new Set(),
     runner: { methodName: '', inputs: {}, activeScenarioId: '', lastResult: null, resultTab: 'output' },
     se16: { tableName: '', subTab: 'data', filter: '', sqlQuery: '', sqlResult: null, sqlError: '' },
+    se38: { progName: '', params: {}, lastResult: null },
+    se37: { fmName: '', inputs: {}, lastResult: null },
+    se91: { className: '' },
     history: [],
   };
 }
@@ -208,7 +223,7 @@ function executeCommand(rawInput) {
   }
 
   if (!VALID_TCODES.has(target)) {
-    setStatus('error', `Transaction ${target || cmd} does not exist. Available transactions: SE24, SE11, SEGW, SE16N.`);
+    setStatus('error', `Transaction ${target || cmd} does not exist. Available: ${[...VALID_TCODES].join(', ')}.`);
     render();
     return;
   }
@@ -454,13 +469,16 @@ function renderSessionBar() {
                 : sess.tcode === 'SE24' ? `SE24: ${sess.objectName || '—'}${sess.viewMode === 'runner' ? ' (F8)' : (sess.activeMethod ? '=>' + sess.activeMethod : '')}`
                 : sess.tcode === 'SE11' ? `SE11: ${sess.ddicName || '—'}`
                 : sess.tcode === 'SE16N' ? `SE16N: ${sess.se16?.tableName || 'HANA DB'}`
-                : `SEGW: ${MODEL.segw[sess.segwIdx]?.project || 'Services'}`;
+                : sess.tcode === 'SE38' ? `SE38: ${sess.se38?.progName || 'Programs'}`
+                : sess.tcode === 'SE37' ? `SE37: ${sess.se37?.fmName || 'FMs'}`
+                : sess.tcode === 'SEGW' ? `SEGW: ${MODEL.segw[sess.segwIdx]?.project || 'Services'}`
+                : sess.tcode;
       return `<div class="row" style="gap:0">
         <button data-switch-sess="${idx}" class="${act ? 'sap-btn-primary' : 'sap-btn'} mono" style="padding:2px 8px;font-size:11px">[${idx + 1}] ${esc(lbl)}</button>
         ${app.sessions.length > 1 ? `<button data-close-sess="${idx}" class="sap-btn" style="padding:2px 5px;font-size:11px;margin-left:-1px" title="Close Session (/i)">&times;</button>` : ''}
       </div>`;
     }).join('') +
-    `</div><span class="muted mono" style="font-size:11px">Cmd: <strong>/nSE11</strong> · <strong>/nSE16N</strong> · <strong>/nSE24</strong> · <strong>/nSEGW</strong> · <strong>/o&lt;tx&gt;</strong> · <strong>/n</strong></span>`;
+    `</div><span class="muted mono" style="font-size:11px">Cmd: <strong>/nSE24</strong> · <strong>/nSE38</strong> · <strong>/nSE37</strong> · <strong>/nSE11</strong> · <strong>/nSE16N</strong> · <strong>/nSE91</strong> · <strong>/nST22</strong> · <strong>/nSLG1</strong></span>`;
 }
 
 function renderSidebar() {
@@ -921,12 +939,19 @@ function renderSegw() {
 function renderEasyAccess() {
   return `<div class="sap-panel sap-panel-pad stack">
     <strong style="font-size:15px">SAP Easy Access — Display Workspace</strong>
-    <div class="muted">You are at <code>SESSION_MANAGER</code>. Enter <strong>SE24</strong>, <strong>SE11</strong>, or <strong>SEGW</strong> directly in the top-left OK-Code box (no <code>/n</code> needed here). Once inside a transaction, you must use <code>/n&lt;tcode&gt;</code> or <code>/o&lt;tcode&gt;</code>.</div>
+    <div class="muted">You are at <code>SESSION_MANAGER</code>. Enter any transaction code directly in the top-left OK-Code box (no <code>/n</code> needed here). Once inside a transaction, prefix with <code>/n&lt;tcode&gt;</code> or <code>/o&lt;tcode&gt;</code>.</div>
     <div class="grid-2">
-      <button data-exec-cmd="SE24" class="sap-btn" style="text-align:left;padding:12px"><strong class="mono" style="color:var(--primary)">SE24 — Class Builder &amp; F8 Runner</strong><div class="muted">Browse ${Object.keys(MODEL.oo).length} OO classes/interfaces, Where-Used, double-click nav, and run methods live (F8).</div></button>
-      <button data-exec-cmd="SE16N" class="sap-btn" style="text-align:left;padding:12px"><strong class="mono" style="color:var(--primary)">SE16N — Local HANA DB &amp; SQL Console</strong><div class="muted">Browse &amp; edit ${DB.listTables().length} local HANA tables, run SQL queries, and toggle mock PR approvals.</div></button>
-      <button data-exec-cmd="SE11" class="sap-btn" style="text-align:left;padding:12px"><strong class="mono" style="color:var(--primary)">SE11 — ABAP Dictionary</strong><div class="muted">Inspect ${Object.keys(MODEL.ddic).length} DDIC tables, structures, table types, data elements &amp; domains.</div></button>
-      <button data-exec-cmd="SEGW" class="sap-btn" style="text-align:left;padding:12px"><strong class="mono" style="color:var(--primary)">SEGW — Gateway Service Builder</strong><div class="muted">Inspect ${MODEL.segw.length} discovered OData service(s) and jump straight into DPC_EXT code.</div></button>
+      <button data-exec-cmd="SE24" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE24 — Class Builder &amp; F8 Runner</strong><div class="muted">${Object.keys(MODEL.oo).length} OO classes/interfaces with live F8 execution.</div></button>
+      <button data-exec-cmd="SE38" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE38 — ABAP Editor &amp; Reports</strong><div class="muted">Run executable programs with auto-generated Selection Screens.</div></button>
+      <button data-exec-cmd="SE37" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE37 — Function Builder</strong><div class="muted">${Object.keys(MODEL.functionModules || {}).length} repo FM(s) + ${Object.keys(DB.mockFunctionModules || {}).length} mock FM(s) with F8 Single Test.</div></button>
+      <button data-exec-cmd="SE16N" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE16N — Local HANA DB &amp; SQL Console</strong><div class="muted">Browse &amp; edit ${DB.listTables().length} local HANA tables and run SQL queries.</div></button>
+      <button data-exec-cmd="SE11" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE11 — ABAP Dictionary</strong><div class="muted">Inspect ${Object.keys(MODEL.ddic).length} DDIC tables, structures, table types, data elements &amp; domains.</div></button>
+      <button data-exec-cmd="SE91" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE91 — Message Maintenance</strong><div class="muted">${Object.keys(MODEL.msag || {}).length} Message Class(es) wired to <code>MESSAGE e001(zmsg)</code>.</div></button>
+      <button data-exec-cmd="SE18" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE18 / SE19 — BAdI Builder</strong><div class="muted">${(MODEL.enhancements?.badis || []).length} discovered BAdI implementation(s).</div></button>
+      <button data-exec-cmd="SEGW" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SEGW — Gateway Service Builder</strong><div class="muted">Inspect ${MODEL.segw.length} discovered OData service(s) &amp; DPC_EXT code.</div></button>
+      <button data-exec-cmd="ST22" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">ST22 — Short Dumps</strong><div class="muted">${(DB.runtimeDumps || []).length} captured runtime error(s) / exception trace(s).</div></button>
+      <button data-exec-cmd="SLG1" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SLG1 — Application Log</strong><div class="muted">${(DB.appLogs || []).length} recorded MESSAGE / BAL log entry(ies).</div></button>
+      <button data-exec-cmd="SM59" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM59 — RFC / HTTP Destinations</strong><div class="muted">Inspect &amp; edit mock HTTP destinations for <code>CL_HTTP_CLIENT</code>.</div></button>
     </div>
   </div>`;
 }
@@ -936,6 +961,9 @@ function renderEditableAbapPanel(title, code) {
     <div class="editor-bar">
       <strong>&#9998; ${esc(title)}</strong>
       <div class="row">
+        <button id="btn-pretty-print" class="sap-btn" title="Pretty Printer (Shift+F1)">Pretty Printer</button>
+        <button id="btn-syntax-check" class="sap-btn" title="Check Syntax (Ctrl+F2)">Check (Ctrl+F2)</button>
+        <button id="btn-insert-pattern" class="sap-btn" title="Insert ABAP Pattern (Ctrl+F6)">Pattern</button>
         <button id="btn-save-edit" class="sap-btn-primary">&#128190; Save to Workspace (Live F8)</button>
         <button id="btn-cancel-edit" class="sap-btn">Switch to Display</button>
       </div>
@@ -1003,6 +1031,13 @@ function render() {
   else if (s.tcode === 'SE24') main.innerHTML = renderSe24();
   else if (s.tcode === 'SE11') main.innerHTML = renderSe11();
   else if (s.tcode === 'SE16N') main.innerHTML = renderSe16n({ db: DB, session: s, se16State: s.se16 });
+  else if (s.tcode === 'SE38') main.innerHTML = renderSe38({ model: MODEL, session: s, se38State: s.se38 });
+  else if (s.tcode === 'SE37') main.innerHTML = renderSe37({ model: MODEL, db: DB, session: s, se37State: s.se37 });
+  else if (s.tcode === 'SE91') main.innerHTML = renderSe91({ model: MODEL, se91State: s.se91 });
+  else if (s.tcode === 'SE18' || s.tcode === 'SE19') main.innerHTML = renderSe18Se19({ model: MODEL, tcode: s.tcode });
+  else if (s.tcode === 'ST22') main.innerHTML = renderSt22({ db: DB });
+  else if (s.tcode === 'SLG1') main.innerHTML = renderSlg1({ db: DB });
+  else if (s.tcode === 'SM59') main.innerHTML = renderSm59({ db: DB });
   else main.innerHTML = renderSegw();
 
   bindDynamicControls();
@@ -1069,6 +1104,110 @@ function bindDynamicControls() {
       btnCopy.textContent = 'Copied!';
       setTimeout(() => btnCopy.textContent = 'Copy ABAP', 1300);
     }
+  };
+
+  const btnPretty = document.getElementById('btn-pretty-print');
+  if (btnPretty) btnPretty.onclick = () => {
+    const ta = document.getElementById('abap-change-textarea');
+    if (ta) { ta.value = prettyPrintAbap(ta.value); setStatus('success', 'Pretty Printer applied (keywords uppercased & indentation normalized).'); renderStatusBar(); }
+  };
+  const btnSyntax = document.getElementById('btn-syntax-check');
+  if (btnSyntax) btnSyntax.onclick = () => {
+    const ta = document.getElementById('abap-change-textarea');
+    const code = ta ? ta.value : getActiveEditorCode();
+    const issues = checkAbapSyntax(code, s.objectName || s.se38?.progName || 'ABAP');
+    if (!issues.length) {
+      setStatus('success', 'Syntax Check (Ctrl+F2): No syntax errors found.');
+      renderStatusBar();
+    } else {
+      openDock(`Syntax Check: ${issues.length} issue(s)`, issues);
+      setStatus('error', `Syntax Check found ${issues.length} issue(s).`);
+      renderStatusBar();
+    }
+  };
+  const btnPattern = document.getElementById('btn-insert-pattern');
+  if (btnPattern) btnPattern.onclick = () => {
+    const ta = document.getElementById('abap-change-textarea');
+    if (!ta) return;
+    const raw = prompt('Insert Pattern — enter "CALL_METHOD ZCL_X=>METH", "CALL_FUNCTION Z_FM", or "SELECT ZTAB":', 'CALL_METHOD ');
+    if (!raw) return;
+    const [kind, ...rest] = raw.trim().split(/\s+/);
+    const snippet = generateAbapPattern(kind.toUpperCase(), rest.join(' '), MODEL);
+    const pos = ta.selectionStart || ta.value.length;
+    ta.value = ta.value.slice(0, pos) + '\n' + snippet + '\n' + ta.value.slice(pos);
+    setStatus('success', `Inserted ${kind.toUpperCase()} pattern.`);
+    renderStatusBar();
+  };
+
+  // SE38 / SE37 / SE91 / ST22 / SLG1 / SM59 controls
+  const se38Sel = document.getElementById('se38-prog-select');
+  if (se38Sel) se38Sel.onchange = e => { s.se38.progName = e.target.value; s.se38.params = {}; s.se38.lastResult = null; render(); };
+  const btnSe38Exec = document.getElementById('btn-se38-exec');
+  if (btnSe38Exec) btnSe38Exec.onclick = async () => {
+    const rt = await ensureRuntimeLoaded();
+    const params = {};
+    document.querySelectorAll('[data-se38-param]').forEach(el => {
+      params[el.dataset.se38Param] = el.dataset.se38Kind === 'flag' ? (el.checked ? 'X' : '') : el.value;
+    });
+    s.se38.params = params;
+    s.se38.lastResult = rt.executeProgram({ progName: s.se38.progName, params });
+    setStatus(s.se38.lastResult.ok ? 'success' : 'error', s.se38.lastResult.ok
+      ? `Executed SE38 program ${s.se38.progName} in ${s.se38.lastResult.durationMs} ms.`
+      : s.se38.lastResult.error);
+    render();
+  };
+
+  const se37Sel = document.getElementById('se37-fm-select');
+  if (se37Sel) se37Sel.onchange = e => { s.se37.fmName = e.target.value; s.se37.inputs = {}; s.se37.lastResult = null; render(); };
+  const btnSe37Exec = document.getElementById('btn-se37-exec');
+  if (btnSe37Exec) btnSe37Exec.onclick = async () => {
+    const rt = await ensureRuntimeLoaded();
+    let inputs = {};
+    const rawJsonEl = document.getElementById('se37-raw-json');
+    if (rawJsonEl) {
+      try { inputs = JSON.parse(rawJsonEl.value || '{}'); } catch (err) { setStatus('error', `Invalid JSON: ${err.message}`); renderStatusBar(); return; }
+    } else {
+      document.querySelectorAll('[data-se37-param]').forEach(el => { inputs[el.dataset.se37Param] = el.value; });
+    }
+    s.se37.inputs = inputs;
+    s.se37.lastResult = rt.executeFunctionModule({ fmName: s.se37.fmName, inputs });
+    setStatus(s.se37.lastResult.ok ? 'success' : 'error', s.se37.lastResult.ok
+      ? `Executed FM ${s.se37.fmName} in ${s.se37.lastResult.durationMs} ms (SY-SUBRC=${s.se37.lastResult.sy?.SUBRC ?? 0}).`
+      : s.se37.lastResult.error);
+    render();
+  };
+
+  const se91Sel = document.getElementById('se91-select');
+  if (se91Sel) se91Sel.onchange = e => { s.se91.className = e.target.value; render(); };
+  const btnSe91Add = document.getElementById('btn-se91-add');
+  if (btnSe91Add) btnSe91Add.onclick = () => {
+    const mc = MODEL.msag?.[s.se91.className];
+    if (!mc) return;
+    const num = (prompt('Message Number (3 digits, e.g. 002):', String(mc.messages.length + 1).padStart(3, '0')) || '').trim();
+    const text = (prompt('Message Text (supports &1..&4):', 'Operation &1 completed successfully.') || '').trim();
+    if (!num || !text) return;
+    const oldXml = MODEL.fileMap[mc.file] || '';
+    const newEntry = `    <T100><SPRSL>E</SPRSL><ARBGB>${mc.name}</ARBGB><MSGNR>${num}</MSGNR><TEXT>${text}</TEXT></T100>\n   </T100>`;
+    DIRTY_FILES[mc.file] = oldXml.includes('</T100>') ? oldXml.replace(/<\/T100>(?![\s\S]*<\/T100>)/, newEntry) : oldXml;
+    rebuildModelWithDirtyFiles();
+    setStatus('success', `Added message ${num} to ${mc.name} — ready for GitHub Sync.`);
+    render();
+  };
+
+  const btnSt22Clear = document.getElementById('btn-st22-clear');
+  if (btnSt22Clear) btnSt22Clear.onclick = () => { DB.runtimeDumps = []; setStatus('info', 'Cleared ST22 short dumps.'); render(); };
+  const btnSlg1Clear = document.getElementById('btn-slg1-clear');
+  if (btnSlg1Clear) btnSlg1Clear.onclick = () => { DB.appLogs = []; setStatus('info', 'Cleared SLG1 application logs.'); render(); };
+  const btnSm59Add = document.getElementById('btn-sm59-add');
+  if (btnSm59Add) btnSm59Add.onclick = () => {
+    const name = (prompt('RFC Destination Name:', 'ZMY_HTTP_DEST') || '').trim().toUpperCase();
+    const host = (prompt('Target Host / Base URL:', 'https://api.example.com') || '').trim();
+    if (!name || !host) return;
+    if (!DB.mockHttp.destinations) DB.mockHttp.destinations = [];
+    DB.mockHttp.destinations.push({ name, host, repo: '—', status: 'Active (Mock)' });
+    DB.persist();
+    setStatus('success', `Added SM59 destination ${name}.`);
+    render();
   };
 
   const btnSaveEdit = document.getElementById('btn-save-edit');
