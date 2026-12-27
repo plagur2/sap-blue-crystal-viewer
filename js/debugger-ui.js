@@ -37,7 +37,8 @@ export function renderDebuggerView({ model, debugSession, breakpoints }) {
           <button id="btn-dbg-f5" class="sap-btn-primary" ${finished ? 'disabled' : ''} title="Single Step (F5)">F5 Step Into</button>
           <button id="btn-dbg-f6" class="sap-btn" ${finished ? 'disabled' : ''} title="Step Over (F6)">F6 Step Over</button>
           <button id="btn-dbg-f7" class="sap-btn" ${finished ? 'disabled' : ''} title="Return to Caller (F7)">F7 Return</button>
-          <button id="btn-dbg-f8" class="sap-btn-back" ${finished ? 'disabled' : ''} title="Continue to Next Breakpoint / End (F8)">F8 Continue</button>
+          <button id="btn-dbg-f8" class="sap-btn-back" ${finished ? 'disabled' : ''} title="Continue to Next Breakpoint / Watchpoint (F8)">F8 Continue</button>
+          <button id="btn-dbg-wp" class="sap-btn" ${finished ? 'disabled' : ''} title="Add Watchpoint (break when variable changes)">+ Watchpoint (${debugSession.watchpoints?.size || 0})</button>
           <button id="btn-dbg-stop" class="sap-btn" title="Exit Debugger">Exit Debugger</button>
         </div>
       </div>

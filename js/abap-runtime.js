@@ -972,6 +972,28 @@ export class AbapRuntime {
       }
     }
 
+    // CL_ABAP_TYPEDESCR / CL_ABAP_STRUCTDESCR / CL_ABAP_TABLEDESCR (RTTI Reflection)
+    if (cls === 'CL_ABAP_TYPEDESCR' || cls === 'CL_ABAP_STRUCTDESCR' || cls === 'CL_ABAP_TABLEDESCR') {
+      if (m === 'DESCRIBE_BY_DATA') {
+        const data = args.P_DATA !== undefined ? args.P_DATA : args.__POS_0;
+        const comps = (data && typeof data === 'object' && !Array.isArray(data))
+          ? Object.keys(data).map(k => ({ NAME: k.toUpperCase(), TYPE_KIND: typeof data[k] === 'number' ? 'I' : 'C' }))
+          : [];
+        const relName = Array.isArray(data) ? 'STANDARD_TABLE' : (data && typeof data === 'object' ? 'STRUCTURE' : (typeof data === 'number' ? 'I' : 'STRING'));
+        return { returning: { __abapObj: true, className: 'CL_ABAP_RTTI_DESCR', attrs: { RELATIVE_NAME: relName, COMPONENTS: comps } }, exporting: {}, changing: {} };
+      }
+      if (m === 'DESCRIBE_BY_NAME') {
+        const nm = String(args.P_NAME !== undefined ? args.P_NAME : args.__POS_0 || '').toUpperCase();
+        const dd = this.model?.ddic?.[nm];
+        const comps = (dd?.fields || []).map(f => ({ NAME: f.name.toUpperCase(), TYPE_KIND: f.datatype || 'C' }));
+        return { returning: { __abapObj: true, className: 'CL_ABAP_RTTI_DESCR', attrs: { RELATIVE_NAME: nm, COMPONENTS: comps } }, exporting: {}, changing: {} };
+      }
+    }
+    if (cls === 'CL_ABAP_RTTI_DESCR' && instance) {
+      if (m === 'GET_RELATIVE_NAME') return { returning: instance.attrs.RELATIVE_NAME || '', exporting: {}, changing: {} };
+      if (m === 'GET_COMPONENTS' || m === 'COMPONENTS') return { returning: deepClone(instance.attrs.COMPONENTS || []), exporting: {}, changing: {} };
+    }
+
     // CL_SALV_TABLE (SAP ALV Grid Display)
     if (cls === 'CL_SALV_TABLE') {
       if (m === 'FACTORY') {
@@ -1502,6 +1524,79 @@ export class AbapRuntime {
     if (mCondense) {
       const cur = String(this._readLValue(mCondense[1].trim(), ctx) ?? '').trim();
       this._writeLValue(mCondense[1].trim(), mCondense[2] ? cur.replace(/\s+/g, '') : cur.replace(/\s+/g, ' '), ctx);
+      return;
+    }
+
+    // ASSIGN COMPONENT <comp> OF STRUCTURE <struc> TO <fs>
+    const mAssignCompDyn = s.match(/^ASSIGN\s+COMPONENT\s+([\s\S]+?)\s+OF\s+STRUCTURE\s+([a-zA-Z0-9_-]+)\s+TO\s+(<[a-zA-Z0-9_]+>)$/i);
+    if (mAssignCompDyn) {
+      const compRaw = this.evalExpr(mAssignCompDyn[1].trim(), ctx);
+      const strucVar = mAssignCompDyn[2].trim();
+      const fsName = mAssignCompDyn[3].toUpperCase();
+      const struc = this._readLValue(strucVar, ctx);
+      if (struc && typeof struc === 'object' && !Array.isArray(struc)) {
+        const keys = Object.keys(struc);
+        const targetKey = typeof compRaw === 'number' ? keys[compRaw - 1] : String(compRaw || '').toUpperCase();
+        if (targetKey && targetKey in struc) {
+          ctx.fieldSymbols[fsName] = { get: () => struc[targetKey], set: (v) => { struc[targetKey] = v; } };
+          this.sy.SUBRC = 0;
+          return;
+        }
+      }
+      delete ctx.fieldSymbols[fsName];
+      this.sy.SUBRC = 4;
+      return;
+    }
+
+    // COLLECT <wa> INTO <itab>
+    const mCollect = s.match(/^COLLECT\s+([\s\S]+?)\s+INTO\s+([a-zA-Z0-9_-]+)$/i);
+    if (mCollect) {
+      const wa = deepClone(this.evalExpr(mCollect[1].trim(), ctx));
+      const itabVar = mCollect[2].trim();
+      let arr = this._readLValue(itabVar, ctx);
+      if (!Array.isArray(arr)) { arr = []; this._writeLValue(itabVar, arr, ctx); }
+      if (wa && typeof wa === 'object') {
+        const strKeys = Object.keys(wa).filter(k => typeof wa[k] !== 'number');
+        const numKeys = Object.keys(wa).filter(k => typeof wa[k] === 'number');
+        const existing = arr.find(r => strKeys.every(k => String(r[k] ?? '') === String(wa[k] ?? '')));
+        if (existing) {
+          for (const nk of numKeys) existing[nk] = Number(existing[nk] || 0) + Number(wa[nk] || 0);
+        } else {
+          arr.push(wa);
+        }
+      }
+      this.sy.SUBRC = 0;
+      return;
+    }
+
+    // FIND [ALL OCCURRENCES OF] [REGEX|PCRE] <pat> IN <str> [MATCH COUNT <cnt>]
+    const mFindRx = s.match(/^FIND\s+(?:(ALL\s+OCCURRENCES\s+OF|FIRST\s+OCCURRENCE\s+OF)\s+)?(?:(REGEX|PCRE)\s+)?([\s\S]+?)\s+IN\s+([a-zA-Z0-9_-]+)(?:\s+MATCH\s+COUNT\s+(?:DATA\(\s*([a-zA-Z0-9_]+)\s*\)|([a-zA-Z0-9_-]+)))?/i);
+    if (mFindRx) {
+      const isAll = /ALL/i.test(mFindRx[1] || '');
+      const isRx = Boolean(mFindRx[2]);
+      const pat = String(this.evalExpr(mFindRx[3].trim(), ctx) ?? '');
+      const hay = String(this._readLValue(mFindRx[4].trim(), ctx) ?? '');
+      const rx = new RegExp(isRx ? pat : pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), isAll ? 'g' : '');
+      const matches = hay.match(rx) || [];
+      const cntTarget = mFindRx[5] || mFindRx[6];
+      if (cntTarget) this._writeLValue(cntTarget, matches.length, ctx);
+      this.sy.SUBRC = matches.length > 0 ? 0 : 4;
+      return;
+    }
+
+    // REPLACE [ALL OCCURRENCES OF] [REGEX|PCRE] <pat> IN <str> WITH <rep>
+    const mRepRx = s.match(/^REPLACE\s+(?:(ALL\s+OCCURRENCES\s+OF|FIRST\s+OCCURRENCE\s+OF)\s+)?(?:(REGEX|PCRE)\s+)?([\s\S]+?)\s+IN\s+([a-zA-Z0-9_-]+)\s+WITH\s+([\s\S]+)$/i);
+    if (mRepRx) {
+      const isAll = /ALL/i.test(mRepRx[1] || '');
+      const isRx = Boolean(mRepRx[2]);
+      const pat = String(this.evalExpr(mRepRx[3].trim(), ctx) ?? '');
+      const targetVar = mRepRx[4].trim();
+      const rep = String(this.evalExpr(mRepRx[5].trim(), ctx) ?? '');
+      const curStr = String(this._readLValue(targetVar, ctx) ?? '');
+      const rx = new RegExp(isRx ? pat : pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), isAll ? 'g' : '');
+      const nextStr = curStr.replace(rx, rep);
+      this._writeLValue(targetVar, nextStr, ctx);
+      this.sy.SUBRC = nextStr !== curStr ? 0 : 4;
       return;
     }
 
@@ -3137,6 +3232,7 @@ export class DebugSession {
     this.methodName = String(methodName || '').toUpperCase();
     this.inputs = deepClone(inputs);
     this.breakpoints = breakpoints;
+    this.watchpoints = new Set();
     this.overrides = new Map(); // stepIndex -> { varName: val }
     this.frames = [];
     this.cursor = 0;
@@ -3230,13 +3326,34 @@ export class DebugSession {
     return this.currentFrame();
   }
 
-  continueRun() { // F8
+  addWatchpoint(varName) {
+    const up = String(varName || '').trim().toUpperCase();
+    if (up) this.watchpoints.add(up);
+  }
+
+  continueRun() { // F8 (stops at breakpoints OR watchpoint value changes)
+    const prevFrame = this.currentFrame();
+    let prevVals = {};
+    if (prevFrame && this.watchpoints.size) {
+      for (const wp of this.watchpoints) prevVals[wp] = JSON.stringify(prevFrame.locals?.[wp]);
+    }
     let i = this.cursor + 1;
     while (i < this.frames.length) {
       const f = this.frames[i];
       if (this.breakpoints?.has(`${f.className}|${f.methodName}|${f.line}`)) {
         this.cursor = i;
         return f;
+      }
+      if (this.watchpoints.size) {
+        for (const wp of this.watchpoints) {
+          const curVal = JSON.stringify(f.locals?.[wp]);
+          if (prevVals[wp] !== undefined && curVal !== prevVals[wp]) {
+            this.cursor = i;
+            this.lastWatchHit = `${wp} changed: ${prevVals[wp]} -> ${curVal}`;
+            return f;
+          }
+          prevVals[wp] = curVal;
+        }
       }
       i++;
     }
