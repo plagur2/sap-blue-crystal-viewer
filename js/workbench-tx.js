@@ -451,3 +451,74 @@ export function renderSm12({ db }) {
     </div>
   </div>`;
 }
+
+/* =====================================================================
+   SU53 — DISPLAY AUTHORIZATION CHECK FAILURES
+   ===================================================================== */
+export function renderSu53({ db }) {
+  const logs = db.su53Log || [];
+  return `<div class="stack">
+    <div class="sap-panel sap-panel-pad row-between">
+      <div><strong>SU53 — Evaluate Authorization Check (${esc(db.system?.uname || 'DEVUSER')})</strong>
+        <div class="muted">Records failed <code>AUTHORITY-CHECK OBJECT</code> evaluations (<code>SY-SUBRC = 4 / 12</code>).</div></div>
+      <div class="row">
+        <button data-exec-cmd="/nPFCG" class="sap-btn">Open PFCG / SU01</button>
+        <button id="btn-su53-clear" class="sap-btn">Clear Log (${logs.length})</button>
+      </div>
+    </div>
+    ${!logs.length ? `<div class="sap-panel sap-panel-pad muted text-center">No failed authorization checks recorded. (Disable <code>SAP_ALL</code> in <code>/nPFCG</code> to test authorization checks.)</div>` :
+    `<div class="sap-panel sap-panel-pad"><table class="alv"><thead><tr><th>Time</th><th>User</th><th>Auth Object</th><th>Checked Fields</th><th>RC</th><th>Source</th><th>Action</th></tr></thead><tbody>
+      ${logs.map((l, i) => `<tr>
+        <td class="mono muted">${esc(l.timestamp)}</td>
+        <td class="mono">${esc(l.user)}</td>
+        <td class="mono"><strong style="color:var(--error)">${esc(l.object)}</strong></td>
+        <td class="mono">${esc(Object.entries(l.fields || {}).map(([k, v]) => `${k}=${v}`).join(', '))}</td>
+        <td class="mono text-center"><span class="badge">${l.subrc}</span></td>
+        <td class="mono">${esc(l.source)}</td>
+        <td><button class="sap-btn-primary" data-su53-grant="${i}" style="padding:1px 6px;font-size:11px">Grant in PFCG</button></td>
+      </tr>`).join('')}
+    </tbody></table></div>`}
+  </div>`;
+}
+
+/* =====================================================================
+   PFCG / SU01 — USER CONTEXT & AUTHORIZATION PROFILE EDITOR
+   ===================================================================== */
+export function renderPfcgSu01({ db }) {
+  if (!db.authProfile) db.authProfile = { sapAll: true, objects: {} };
+  const prof = db.authProfile;
+  const sys = db.system || { sysid: 'DEV', mandt: '100', uname: 'DEVUSER' };
+  const entries = Object.entries(prof.objects || {});
+
+  return `<div class="stack">
+    <div class="sap-panel sap-panel-pad stack">
+      <div class="row-between">
+        <div><strong>PFCG / SU01 — User Context &amp; Role Authorizations</strong>
+          <div class="muted">Configure active <code>SY-UNAME</code>, <code>SY-MANDT</code>, <code>SY-SYSID</code>, and <code>AUTHORITY-CHECK</code> rules.</div></div>
+        <button data-exec-cmd="/nSU53" class="sap-btn">Inspect SU53</button>
+      </div>
+      <form id="su01-user-form" class="row" style="gap:10px">
+        <label class="row"><strong>SY-UNAME:</strong><input id="inp-sy-uname" class="sap-input mono" style="width:120px" value="${esc(sys.uname)}" /></label>
+        <label class="row"><strong>SY-MANDT:</strong><input id="inp-sy-mandt" class="sap-input mono" style="width:65px" value="${esc(sys.mandt)}" /></label>
+        <label class="row"><strong>SY-SYSID:</strong><input id="inp-sy-sysid" class="sap-input mono" style="width:65px" value="${esc(sys.sysid)}" /></label>
+        <label class="row"><input id="chk-sap-all" type="checkbox" ${prof.sapAll ? 'checked' : ''} /> <strong>SAP_ALL (Allow All by default)</strong></label>
+        <button type="submit" class="sap-btn-primary">Save User Context</button>
+      </form>
+    </div>
+
+    <div class="sap-panel sap-panel-pad stack">
+      <div class="row-between">
+        <strong>Authorization Object Rules (${entries.length})</strong>
+        <button id="btn-pfcg-add" class="sap-btn-primary">+ Add Auth Object</button>
+      </div>
+      ${!entries.length ? `<div class="muted">No explicit authorization objects configured.</div>` :
+      `<table class="alv"><thead><tr><th>Auth Object</th><th>Allowed Field Values</th><th>Action</th></tr></thead><tbody>
+        ${entries.map(([obj, flds]) => `<tr>
+          <td class="mono"><strong>${esc(obj)}</strong></td>
+          <td class="mono">${esc(Object.entries(flds).map(([k, v]) => `${k}=[${v.join(',')}]`).join('; '))}</td>
+          <td><button class="sap-btn" data-pfcg-del="${esc(obj)}" style="padding:1px 6px;font-size:11px">Remove</button></td>
+        </tr>`).join('')}
+      </tbody></table>`}
+    </div>
+  </div>`;
+}

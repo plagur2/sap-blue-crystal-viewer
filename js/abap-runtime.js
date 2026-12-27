@@ -1501,6 +1501,53 @@ export class AbapRuntime {
       return;
     }
 
+    // AUTHORITY-CHECK OBJECT 'obj' ID 'f1' FIELD val1 [ID 'f2' DUMMY ...]
+    if (/^AUTHORITY-CHECK\s+OBJECT\b/i.test(s)) {
+      const mObj = s.match(/^AUTHORITY-CHECK\s+OBJECT\s+('[^']*'|\S+)([\s\S]*)$/i);
+      if (mObj) {
+        const authObj = String(this.evalExpr(mObj[1], ctx)).toUpperCase().trim();
+        const rest = mObj[2] || '';
+        const fields = {};
+        const rxId = /\bID\s+('[^']*'|\S+)\s+(?:FIELD\s+('[^']*'|\S+)|DUMMY)/gi;
+        let im;
+        while ((im = rxId.exec(rest)) !== null) {
+          const fname = String(this.evalExpr(im[1], ctx)).toUpperCase().trim();
+          fields[fname] = im[2] !== undefined ? String(this.evalExpr(im[2], ctx)).toUpperCase().trim() : '*DUMMY*';
+        }
+        const prof = this.db.authProfile || { sapAll: true, objects: {} };
+        let subrc = 0;
+        if (!prof.sapAll || (prof.objects && authObj in prof.objects)) {
+          const granted = prof.objects?.[authObj];
+          if (!granted) {
+            subrc = 12;
+          } else {
+            for (const [fn, reqVal] of Object.entries(fields)) {
+              if (reqVal === '*DUMMY*') continue;
+              const allowed = granted[fn] || [];
+              if (!allowed.includes('*') && !allowed.includes(reqVal)) {
+                subrc = 4;
+                break;
+              }
+            }
+          }
+        }
+        this.sy.SUBRC = subrc;
+        if (subrc !== 0) {
+          if (!this.db.su53Log) this.db.su53Log = [];
+          this.db.su53Log.unshift({
+            object: authObj,
+            fields,
+            subrc,
+            user: this.sy.UNAME,
+            source: `${ctx.className}=>${ctx.methodName}`,
+            timestamp: new Date().toLocaleTimeString(),
+          });
+          if (this.db.su53Log.length > 50) this.db.su53Log.length = 50;
+        }
+      }
+      return;
+    }
+
     // ULINE / SKIP / NEW-LINE / FORMAT (ABAP List Formatting)
     if (/^ULINE\b/i.test(s)) { this.writeOutput.push('─'.repeat(72)); return; }
     if (/^NEW-LINE\b/i.test(s)) { this.writeOutput.push(''); return; }
