@@ -2019,6 +2019,28 @@ export class AbapRuntime {
       return;
     }
 
+    // 1b. Generic SAP Lock Object handler (ENQUEUE_* / DEQUEUE_*) -> SM12 Lock Table
+    if (/^ENQUEUE_/i.test(fmName) || /^DEQUEUE_/i.test(fmName)) {
+      if (!this.db.locks) this.db.locks = [];
+      const lockObj = fmName.replace(/^(ENQUEUE_|DEQUEUE_)/i, '');
+      const keyStr = Object.entries(clauses.EXPORTING).filter(([k]) => !k.startsWith('_') && k !== 'MODE').map(([k, v]) => `${k}=${v}`).join(' ') || '*';
+      const mode = String(clauses.EXPORTING.MODE || 'E').toUpperCase();
+      if (/^ENQUEUE_/i.test(fmName)) {
+        const conflict = this.db.locks.find(l => l.lockObject === lockObj && l.key === keyStr && l.user !== this.sy.UNAME);
+        if (conflict) {
+          this.sy.SUBRC = 1;
+        } else {
+          this.db.locks.push({ lockObject: lockObj, key: keyStr, mode, user: this.sy.UNAME, client: this.sy.MANDT, time: new Date().toLocaleTimeString() });
+          this.sy.SUBRC = 0;
+        }
+      } else {
+        this.db.locks = this.db.locks.filter(l => !(l.lockObject === lockObj && (keyStr === '*' || l.key === keyStr)));
+        this.sy.SUBRC = 0;
+      }
+      this.callTrace.push({ depth: this.callDepth, target: `LOCK:${fmName}`, status: this.sy.SUBRC === 0 ? 'OK' : 'FOREIGN_LOCK', durationMs: 0.1 });
+      return;
+    }
+
     // 2. Otherwise check declarative `mockFunctionModules` in the repo's `sandbox/hana-seed.json`
     const mockRes = this.db.executeMockFunctionModule(fmName, { ...clauses.EXPORTING, ...clauses.CHANGING });
     if (mockRes) {
