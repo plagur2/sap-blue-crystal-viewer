@@ -235,6 +235,7 @@ export function renderSe24TestRunner({ model, db, runtime, session, runnerState 
         <button data-runner-rtab="output" class="sap-tab ${rTab === 'output' ? 'sap-tab-active' : 'sap-tab-idle'}">Output Parameters</button>
         <button data-runner-rtab="sql" class="sap-tab ${rTab === 'sql' ? 'sap-tab-active' : 'sap-tab-idle'}">HANA SQL Trace (${res.sqlTrace?.length || 0})</button>
         <button data-runner-rtab="http" class="sap-tab ${rTab === 'http' ? 'sap-tab-active' : 'sap-tab-idle'}">Mock HTTP / API (${res.httpTrace?.length || 0})</button>
+        <button data-runner-rtab="ext" class="sap-tab ${rTab === 'ext' ? 'sap-tab-active' : 'sap-tab-idle'}">External Calls (${res.externalCalls?.length || 0})</button>
         <button data-runner-rtab="trace" class="sap-tab ${rTab === 'trace' ? 'sap-tab-active' : 'sap-tab-idle'}">Call Stack &amp; Logs (${(res.callTrace?.length || 0) + (res.logs?.length || 0)})</button>
         <button data-runner-rtab="mut" class="sap-tab ${rTab === 'mut' ? 'sap-tab-active' : 'sap-tab-idle'}">DB Changes (${res.mutations?.length || 0})</button>
       </div>
@@ -279,6 +280,12 @@ export function renderSe24TestRunner({ model, db, runtime, session, runnerState 
             ${h.requestBody ? `<details><summary class="muted" style="cursor:pointer">Request Body</summary><pre class="json-view mono">${esc(h.requestBody)}</pre></details>` : ''}
             ${h.responseBody ? `<details open><summary class="muted" style="cursor:pointer">Response Body</summary><pre class="json-view mono">${esc(h.responseBody)}</pre></details>` : ''}
           </div>`).join('') + `</div>`;
+    } else if (rTab === 'ext') {
+      html += !res.externalCalls?.length
+        ? `<div class="muted">No external Function Module / BAPI calls executed in this run.</div>`
+        : `<div class="table-wrap"><table class="alv"><thead><tr><th>#</th><th>Function Module</th><th>Resolution</th><th>SUBRC</th><th>Arguments</th></tr></thead><tbody>` +
+          res.externalCalls.map((ec, i) => `<tr><td class="mono muted">${i + 1}</td><td class="mono"><strong>${esc(ec.fm)}</strong></td><td><span class="badge mono">${esc(ec.mode)}</span></td><td class="mono text-right">${ec.subrc}</td><td class="mono">${esc(JSON.stringify(ec.args))}</td></tr>`).join('') +
+          `</tbody></table></div>`;
     } else if (rTab === 'trace') {
       html += `<div class="grid-2">
         <div class="stack"><strong>ABAP Call Stack (${res.callTrace?.length || 0})</strong>

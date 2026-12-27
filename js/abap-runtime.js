@@ -323,6 +323,8 @@ export class AbapRuntime {
     this.callDepth = 0;
     this.callTrace = [];
     this.logs = [];
+    this.externalCalls = [];
+    this.writeOutput = [];
     this.sy = this._defaultSy();
     this._indexConstants();
   }
@@ -418,6 +420,8 @@ export class AbapRuntime {
     this.callDepth = 0;
     this.callTrace = [];
     this.logs = [];
+    this.externalCalls = [];
+    this.writeOutput = [];
     this.sy = this._defaultSy();
     this.db.clearRunTraces();
 
@@ -459,6 +463,8 @@ export class AbapRuntime {
         sqlTrace: [...this.db.sqlTrace],
         mutations: [...this.db.mutations],
         httpTrace: [...this.db.httpTrace],
+        externalCalls: [...this.externalCalls],
+        writeOutput: [...this.writeOutput],
         logs: [...this.logs],
       };
     } catch (err) {
@@ -503,6 +509,8 @@ export class AbapRuntime {
         sqlTrace: [...this.db.sqlTrace],
         mutations: [...this.db.mutations],
         httpTrace: [...this.db.httpTrace],
+        externalCalls: [...this.externalCalls],
+        writeOutput: [...this.writeOutput],
         logs: [...this.logs],
       };
     }
@@ -625,7 +633,16 @@ export class AbapRuntime {
       }
     }
 
-    const ctx = { className, methodName: meth.name, instance, locals, params, supplied };
+    const ctx = {
+      className,
+      methodName: meth.name,
+      instance,
+      locals,
+      fieldSymbols: {}, // '<FS>' -> { get, set }
+      forms: {},
+      params,
+      supplied,
+    };
     const ast = this._getMethodAst(className, meth);
     const traceEntry = {
       depth: this.callDepth - 1,
@@ -886,16 +903,38 @@ export class AbapRuntime {
   }
 
   _execLoop(node, ctx) {
-    const m = node.header.match(/^LOOP\s+AT\s+(.+?)\s+INTO\s+(?:DATA\(\s*([a-zA-Z0-9_]+)\s*\)|([a-zA-Z0-9_]+))(?:\s+FROM\s+(.+))?$/i);
+    // Support LOOP AT itab INTO [DATA(wa)] | ASSIGNING <fs> [FROM n] [TO m] [WHERE cond]
+    const m = node.header.match(/^LOOP\s+AT\s+([\s\S]+?)\s+(INTO\s+(?:DATA\(\s*([a-zA-Z0-9_]+)\s*\)|([a-zA-Z0-9_]+))|ASSIGNING\s+(?:FIELD-SYMBOL\(\s*(<[a-zA-Z0-9_]+>)\s*\)|(<[a-zA-Z0-9_]+>)))([\s\S]*)$/i);
     if (!m) return;
     const tbl = this.evalExpr(m[1].trim(), ctx);
-    const targetVar = (m[2] || m[3]).toUpperCase();
-    const startIdx = m[4] ? Math.max(1, Number(this.evalExpr(m[4].trim(), ctx))) : 1;
     if (!Array.isArray(tbl)) return;
 
-    for (let i = startIdx - 1; i < tbl.length; i++) {
+    const intoVar = (m[3] || m[4] || '').toUpperCase();
+    const assignFs = (m[5] || m[6] || '').toUpperCase();
+    const tail = (m[7] || '').trim();
+
+    const mFrom = tail.match(/\bFROM\s+([^\s]+)/i);
+    const mTo = tail.match(/\bTO\s+([^\s]+)/i);
+    const mWhere = tail.match(/\bWHERE\s+([\s\S]+)$/i);
+    const startIdx = mFrom ? Math.max(1, Number(this.evalExpr(mFrom[1], ctx))) : 1;
+    const endIdx = mTo ? Math.min(tbl.length, Number(this.evalExpr(mTo[1], ctx))) : tbl.length;
+    const whereExpr = mWhere ? mWhere[1].trim() : '';
+
+    for (let i = startIdx - 1; i < endIdx; i++) {
+      if (whereExpr) {
+        const rowCtx = { ...ctx, locals: { ...ctx.locals, ...(typeof tbl[i] === 'object' && tbl[i] ? tbl[i] : { TABLE_LINE: tbl[i] }) } };
+        if (!this.evalCondition(whereExpr, rowCtx)) continue;
+      }
       this.sy.TABIX = i + 1;
-      ctx.locals[targetVar] = deepClone(tbl[i]);
+      if (assignFs) {
+        const idx = i;
+        ctx.fieldSymbols[assignFs] = {
+          get: () => tbl[idx],
+          set: (v) => { tbl[idx] = v; },
+        };
+      } else if (intoVar) {
+        ctx.locals[intoVar] = deepClone(tbl[i]);
+      }
       try {
         this._execBlock(node.body, ctx);
       } catch (sig) {
@@ -921,6 +960,196 @@ export class AbapRuntime {
       const curVal = this._readLValue(target, ctx);
       const cleared = Array.isArray(curVal) ? [] : (typeof curVal === 'number' ? 0 : (curVal && typeof curVal === 'object' && !curVal.__abapObj ? this._clearStruct(curVal) : ''));
       this._writeLValue(target, cleared, ctx);
+      return;
+    }
+
+    // FIELD-SYMBOLS <fs> ... (declaration — no-op until ASSIGN)
+    if (/^FIELD-SYMBOLS\b/i.test(s)) return;
+
+    // UNASSIGN <fs>
+    const mUnassign = s.match(/^UNASSIGN\s+(<[a-zA-Z0-9_]+>)$/i);
+    if (mUnassign) {
+      delete ctx.fieldSymbols[mUnassign[1].toUpperCase()];
+      return;
+    }
+
+    // ASSIGN COMPONENT comp OF STRUCTURE struct TO <fs>
+    const mAssignComp = s.match(/^ASSIGN\s+COMPONENT\s+([\s\S]+?)\s+OF\s+STRUCTURE\s+([\s\S]+?)\s+TO\s+(?:FIELD-SYMBOL\(\s*(<[a-zA-Z0-9_]+>)\s*\)|(<[a-zA-Z0-9_]+>))$/i);
+    if (mAssignComp) {
+      const comp = String(this.evalExpr(mAssignComp[1].trim(), ctx)).toUpperCase();
+      const struct = this.evalExpr(mAssignComp[2].trim(), ctx);
+      const fsName = (mAssignComp[3] || mAssignComp[4]).toUpperCase();
+      if (struct && typeof struct === 'object' && comp in struct) {
+        ctx.fieldSymbols[fsName] = { get: () => struct[comp], set: (v) => { struct[comp] = v; } };
+        this.sy.SUBRC = 0;
+      } else {
+        delete ctx.fieldSymbols[fsName];
+        this.sy.SUBRC = 4;
+      }
+      return;
+    }
+
+    // ASSIGN expr TO <fs> (supports dref->* and variables)
+    const mAssign = s.match(/^ASSIGN\s+([\s\S]+?)\s+TO\s+(?:FIELD-SYMBOL\(\s*(<[a-zA-Z0-9_]+>)\s*\)|(<[a-zA-Z0-9_]+>))$/i);
+    if (mAssign) {
+      const srcExpr = mAssign[1].trim();
+      const fsName = (mAssign[2] || mAssign[3]).toUpperCase();
+      if (srcExpr.endsWith('->*')) {
+        const refVal = this.evalExpr(srcExpr.slice(0, -3).trim(), ctx);
+        if (refVal && refVal.__abapRef) {
+          ctx.fieldSymbols[fsName] = { get: () => refVal.value, set: (v) => { refVal.value = v; } };
+          this.sy.SUBRC = 0;
+        } else {
+          delete ctx.fieldSymbols[fsName];
+          this.sy.SUBRC = 4;
+        }
+      } else {
+        ctx.fieldSymbols[fsName] = {
+          get: () => this._readLValue(srcExpr, ctx),
+          set: (v) => this._writeLValue(srcExpr, v, ctx),
+        };
+        this.sy.SUBRC = 0;
+      }
+      return;
+    }
+
+    // CREATE DATA dref TYPE t
+    const mCreateData = s.match(/^CREATE\s+DATA\s+([a-zA-Z0-9_-]+)\s+TYPE\s+([^\s]+)$/i);
+    if (mCreateData) {
+      const refObj = { __abapRef: true, value: this.defaultValueForType(mCreateData[2].trim()) };
+      this._writeLValue(mCreateData[1].trim(), refObj, ctx);
+      return;
+    }
+
+    // GET REFERENCE OF var INTO dref
+    const mGetRef = s.match(/^GET\s+REFERENCE\s+OF\s+([\s\S]+?)\s+INTO\s+([a-zA-Z0-9_-]+)$/i);
+    if (mGetRef) {
+      const refObj = { __abapRef: true, value: this._readLValue(mGetRef[1].trim(), ctx) };
+      this._writeLValue(mGetRef[2].trim(), refObj, ctx);
+      return;
+    }
+
+    // MOVE-CORRESPONDING src TO dst
+    const mMoveCorr = s.match(/^MOVE-CORRESPONDING\s+([\s\S]+?)\s+TO\s+([a-zA-Z0-9_<>-]+)$/i);
+    if (mMoveCorr) {
+      const src = this.evalExpr(mMoveCorr[1].trim(), ctx);
+      const dst = this._readLValue(mMoveCorr[2].trim(), ctx);
+      if (src && typeof src === 'object' && dst && typeof dst === 'object') {
+        for (const k of Object.keys(dst)) if (src[k] !== undefined) dst[k] = deepClone(src[k]);
+        this._writeLValue(mMoveCorr[2].trim(), dst, ctx);
+      }
+      return;
+    }
+
+    // READ TABLE itab [INDEX i | WITH KEY ...] [INTO wa | ASSIGNING <fs> | TRANSPORTING NO FIELDS]
+    const mReadTab = s.match(/^READ\s+TABLE\s+([\s\S]+?)\s+(INDEX\s+[^\s]+|WITH\s+(?:TABLE\s+)?KEY\s+[\s\S]+?)\s+(INTO\s+(?:DATA\(\s*[a-zA-Z0-9_]+\s*\)|[a-zA-Z0-9_-]+)|ASSIGNING\s+(?:FIELD-SYMBOL\(\s*<[a-zA-Z0-9_]+>\s*\)|<[a-zA-Z0-9_]+>)|TRANSPORTING\s+NO\s+FIELDS)$/i);
+    if (mReadTab) {
+      const itab = this.evalExpr(mReadTab[1].trim(), ctx);
+      const spec = mReadTab[2].trim();
+      const target = mReadTab[3].trim();
+      let foundIdx = -1;
+      if (Array.isArray(itab)) {
+        if (/^INDEX\s+/i.test(spec)) {
+          const idx = Number(this.evalExpr(spec.replace(/^INDEX\s+/i, '').trim(), ctx)) - 1;
+          if (idx >= 0 && idx < itab.length) foundIdx = idx;
+        } else {
+          const pairs = this._parseNamedAssignments(spec.replace(/^WITH\s+(?:TABLE\s+)?KEY\s+/i, '').trim());
+          const criteria = pairs.map(([k, v]) => [k, this.evalExpr(v, ctx)]);
+          foundIdx = itab.findIndex(row => criteria.every(([k, v]) => this._eq(k === 'TABLE_LINE' ? row : row?.[k], v)));
+        }
+      }
+      if (foundIdx >= 0) {
+        this.sy.SUBRC = 0;
+        this.sy.TABIX = foundIdx + 1;
+        if (/^INTO\s+/i.test(target)) {
+          this._assignIntoTarget(target.replace(/^INTO\s+/i, '').trim(), itab[foundIdx], ctx);
+        } else if (/^ASSIGNING\s+/i.test(target)) {
+          const fsM = target.match(/(<[a-zA-Z0-9_]+>)/i);
+          if (fsM) {
+            const idx = foundIdx;
+            ctx.fieldSymbols[fsM[1].toUpperCase()] = { get: () => itab[idx], set: (v) => { itab[idx] = v; } };
+          }
+        }
+      } else {
+        this.sy.SUBRC = 4;
+      }
+      return;
+    }
+
+    // DESCRIBE TABLE itab LINES lv_n
+    const mDescTab = s.match(/^DESCRIBE\s+TABLE\s+([\s\S]+?)\s+LINES\s+([a-zA-Z0-9_-]+)$/i);
+    if (mDescTab) {
+      const itab = this.evalExpr(mDescTab[1].trim(), ctx);
+      this._writeLValue(mDescTab[2].trim(), Array.isArray(itab) ? itab.length : 0, ctx);
+      return;
+    }
+
+    // DELETE ADJACENT DUPLICATES FROM itab [COMPARING ...]
+    const mDelDup = s.match(/^DELETE\s+ADJACENT\s+DUPLICATES\s+FROM\s+([a-zA-Z0-9_-]+)(?:\s+COMPARING\s+([\s\S]+))?$/i);
+    if (mDelDup) {
+      const itab = this._readLValue(mDelDup[1].trim(), ctx);
+      const cols = mDelDup[2] && !/^ALL\s+FIELDS$/i.test(mDelDup[2].trim())
+        ? mDelDup[2].trim().toUpperCase().split(/\s+/)
+        : null;
+      if (Array.isArray(itab)) {
+        const keyOf = (r) => cols ? JSON.stringify(cols.map(c => r?.[c])) : JSON.stringify(r);
+        for (let i = itab.length - 1; i > 0; i--) {
+          if (keyOf(itab[i]) === keyOf(itab[i - 1])) itab.splice(i, 1);
+        }
+      }
+      return;
+    }
+
+    // DELETE itab [INDEX i | WHERE cond] (internal table, not SQL DELETE FROM)
+    const mDelTab = s.match(/^DELETE\s+([a-zA-Z0-9_-]+)\s+(INDEX\s+[^\s]+|WHERE\s+[\s\S]+)$/i);
+    if (mDelTab && mDelTab[1].toUpperCase() !== 'FROM') {
+      const itab = this._readLValue(mDelTab[1].trim(), ctx);
+      if (Array.isArray(itab)) {
+        const spec = mDelTab[2].trim();
+        if (/^INDEX\s+/i.test(spec)) {
+          const idx = Number(this.evalExpr(spec.replace(/^INDEX\s+/i, '').trim(), ctx)) - 1;
+          if (idx >= 0 && idx < itab.length) itab.splice(idx, 1);
+        } else {
+          const w = spec.replace(/^WHERE\s+/i, '').trim();
+          for (let i = itab.length - 1; i >= 0; i--) {
+            const rCtx = { ...ctx, locals: { ...ctx.locals, ...(typeof itab[i] === 'object' && itab[i] ? itab[i] : { TABLE_LINE: itab[i] }) } };
+            if (this.evalCondition(w, rCtx)) itab.splice(i, 1);
+          }
+        }
+      }
+      return;
+    }
+
+    // CONCATENATE a b ... INTO dst [SEPARATED BY sep]
+    const mConcat = s.match(/^CONCATENATE\s+([\s\S]+?)\s+INTO\s+([a-zA-Z0-9_-]+)(?:\s+SEPARATED\s+BY\s+([\s\S]+))?$/i);
+    if (mConcat) {
+      const sep = mConcat[3] ? String(this.evalExpr(mConcat[3].trim(), ctx)) : '';
+      const toks = mConcat[1].trim().match(/'[^']*'|`[^`]*`|\|[^|]*\||[^\s]+/g) || [];
+      this._writeLValue(mConcat[2].trim(), toks.map(t => String(this.evalExpr(t, ctx) ?? '')).join(sep), ctx);
+      return;
+    }
+
+    // TRANSLATE var TO UPPER/LOWER CASE
+    const mTrans = s.match(/^TRANSLATE\s+([a-zA-Z0-9_-]+)\s+TO\s+(UPPER|LOWER)\s+CASE$/i);
+    if (mTrans) {
+      const cur = String(this._readLValue(mTrans[1].trim(), ctx) ?? '');
+      this._writeLValue(mTrans[1].trim(), mTrans[2].toUpperCase() === 'UPPER' ? cur.toUpperCase() : cur.toLowerCase(), ctx);
+      return;
+    }
+
+    // CONDENSE var [NO-GAPS]
+    const mCondense = s.match(/^CONDENSE\s+([a-zA-Z0-9_-]+)(\s+NO-GAPS)?$/i);
+    if (mCondense) {
+      const cur = String(this._readLValue(mCondense[1].trim(), ctx) ?? '').trim();
+      this._writeLValue(mCondense[1].trim(), mCondense[2] ? cur.replace(/\s+/g, '') : cur.replace(/\s+/g, ' '), ctx);
+      return;
+    }
+
+    // WRITE [: /] expr ...
+    if (/^WRITE\b/i.test(s)) {
+      const body = s.replace(/^WRITE\s*:?\s*/i, '').replace(/^\/\s*/, '').trim();
+      const parts = splitTopLevel(body, ',').map(p => String(this.evalExpr(p.replace(/^\/\s*/, '').trim(), ctx) ?? ''));
+      this.writeOutput.push(parts.join(' '));
       return;
     }
 
@@ -1099,7 +1328,7 @@ export class AbapRuntime {
         else if (depth === 0 && ch === '=' && str[i + 1] !== '>' && str[i - 1] !== '<' && str[i - 1] !== '>' && str[i - 1] !== '+' && str[i - 1] !== '-') {
           // Ensure left side isn't a standalone method call with named params like `foo( a = 1 )`
           const lhs = str.slice(0, i).trim();
-          if (/^(?:DATA|FINAL)\(\s*[a-zA-Z0-9_]+\s*\)$/i.test(lhs) || /^[a-zA-Z0-9_>-]+(?:\[[^\]]+\])?(?:-[a-zA-Z0-9_]+)*$/.test(lhs)) {
+          if (/^(?:DATA|FINAL)\(\s*[a-zA-Z0-9_]+\s*\)$/i.test(lhs) || /^[<]?[a-zA-Z0-9_>*-]+(?:\[[^\]]+\])?(?:-[a-zA-Z0-9_]+)*$/.test(lhs)) {
             return i;
           }
           return -1;
@@ -1350,127 +1579,64 @@ export class AbapRuntime {
     const rest = mFm[2] || '';
     const clauses = this._parseCallClauses(rest, ctx);
 
-    this.callTrace.push({ depth: this.callDepth, target: `FM:${fmName}`, status: 'OK', durationMs: 0.1 });
-
-    if (fmName === 'SVRS_GET_VERSION_DIRECTORY_46') {
-      const objname = String(clauses.EXPORTING.OBJNAME || '').toUpperCase();
-      const objtype = String(clauses.EXPORTING.OBJTYPE || '').toUpperCase();
-      const res = this.db.select({
-        table: 'VRSD',
-        fields: ['*'],
-        predicate: (r) => String(r.OBJNAME || '').toUpperCase() === objname && String(r.OBJTYPE || '').toUpperCase() === objtype,
-        sqlText: `SVRS_GET_VERSION_DIRECTORY_46 (${objtype} ${objname})`,
-      });
-      if (clauses.TABLES_TARGET.VERSION_LIST) {
-        this._writeLValue(clauses.TABLES_TARGET.VERSION_LIST, res.rows, ctx);
+    // 1. If the Function Module is defined inside the connected repository, execute its real ABAP body!
+    const repoFm = this.model?.functionModules?.[fmName];
+    if (repoFm && repoFm.code) {
+      this.callTrace.push({ depth: this.callDepth, target: `FM:${fmName} (repo)`, status: 'OK', durationMs: 0 });
+      const locals = {};
+      for (const [k, v] of Object.entries(clauses.EXPORTING)) locals[k] = deepClone(v);
+      for (const [k, v] of Object.entries(clauses.CHANGING)) locals[k] = deepClone(v);
+      for (const [k, tVar] of Object.entries(clauses.TABLES_TARGET)) locals[k] = deepClone(this._readLValue(tVar, ctx) || []);
+      const fmCtx = {
+        className: repoFm.fugr || fmName,
+        methodName: fmName,
+        instance: null,
+        locals,
+        fieldSymbols: {},
+        forms: {},
+        params: repoFm.parameters || [],
+        supplied: new Set(Object.keys(locals)),
+      };
+      try {
+        this._execBlock(parseMethodBlocks(repoFm.code), fmCtx);
+      } catch (sig) {
+        if (!(sig instanceof FlowSignal && sig.kind === 'RETURN')) throw sig;
       }
-      this.sy.SUBRC = res.rows.length > 0 ? 0 : 1;
-      return;
-    }
-
-    if (fmName === 'SVRS_GET_REPS_FROM_OBJECT') {
-      const objname = String(clauses.EXPORTING.OBJECT_NAME || '').toUpperCase();
-      const objtype = String(clauses.EXPORTING.OBJECT_TYPE || '').toUpperCase();
-      const versno = String(clauses.EXPORTING.VERSNO || '');
-      const progKey = objtype === 'CLSD' ? objname.padEnd(30, '=') + 'CP' : objname;
-      const res = this.db.select({
-        table: 'REPOSRC',
-        fields: ['SOURCE'],
-        single: true,
-        predicate: (r) => (String(r.PROGNAME || '').toUpperCase() === progKey || String(r.PROGNAME || '').toUpperCase() === objname) && String(r.VERSNO || '') === versno,
-        sqlText: `SVRS_GET_REPS_FROM_OBJECT (${objtype} ${objname} v${versno})`,
-      });
-      if (res.rows.length && clauses.TABLES_TARGET.REPOS_TAB) {
-        const lines = String(res.rows[0].SOURCE || '').split(/\r?\n/).map(line => ({ LINE: line }));
-        this._writeLValue(clauses.TABLES_TARGET.REPOS_TAB, lines, ctx);
-        this.sy.SUBRC = 0;
-      } else {
-        this.sy.SUBRC = 1;
+      for (const [k, tVar] of Object.entries(clauses.IMPORTING_TARGET)) {
+        if (locals[k] !== undefined) this._assignIntoTarget(tVar, locals[k], ctx);
       }
-      return;
-    }
-
-    if (fmName === 'DDIF_TABL_GET') {
-      const tname = String(clauses.EXPORTING.NAME || '').toUpperCase();
-      const d = this.model?.ddic?.[tname];
-      if (d && (d.kind === 'TABL' || d.kind === 'STRU')) {
-        if (clauses.IMPORTING_TARGET.DD02V_WA) {
-          this._assignIntoTarget(clauses.IMPORTING_TARGET.DD02V_WA, { TABNAME: d.name, DDTEXT: d.description || '' }, ctx);
-        }
-        if (clauses.TABLES_TARGET.DD03P_TAB) {
-          const flds = (d.fields || []).map(f => ({
-            FIELDNAME: f.name, KEYFLAG: f.key ? 'X' : '', ROLLNAME: f.rollname || '', DATATYPE: f.datatype || '',
-          }));
-          this._writeLValue(clauses.TABLES_TARGET.DD03P_TAB, flds, ctx);
-        }
-        this.sy.SUBRC = 0;
-      } else {
-        this.sy.SUBRC = 1;
+      for (const [k, tVar] of Object.entries(clauses.CHANGING_TARGET)) {
+        if (locals[k] !== undefined) this._assignIntoTarget(tVar, locals[k], ctx);
       }
-      return;
-    }
-
-    if (fmName === 'BAL_LOG_CREATE') {
-      if (clauses.IMPORTING_TARGET.E_LOG_HANDLE) {
-        this._assignIntoTarget(clauses.IMPORTING_TARGET.E_LOG_HANDLE, `LOG_${Date.now()}`, ctx);
+      for (const [k, tVar] of Object.entries(clauses.TABLES_TARGET)) {
+        if (locals[k] !== undefined) this._writeLValue(tVar, locals[k], ctx);
       }
       this.sy.SUBRC = 0;
       return;
     }
 
-    if (fmName === 'BAL_LOG_MSG_ADD_FREE_TEXT') {
-      this.logs.push({
-        msgty: clauses.EXPORTING.I_MSGTY || 'I',
-        message: String(clauses.EXPORTING.I_TEXT || ''),
-        source: 'BAL_LOG',
-      });
-      this.sy.SUBRC = 0;
-      return;
-    }
-
-    if (fmName === 'BAL_DB_SAVE') {
-      this.sy.SUBRC = 0;
-      return;
-    }
-
-    if (fmName === 'TMS_MGR_FORWARD_TR_REQUEST') {
-      this.logs.push({
-        msgty: 'S',
-        message: `STMS Forwarded ${clauses.EXPORTING.IV_REQUEST} to buffer ${clauses.EXPORTING.IV_TARGET} (client ${clauses.EXPORTING.IV_TARCLI || ''}).`,
-        source: 'STMS',
-      });
-      this.sy.SUBRC = 0;
-      return;
-    }
-
-    if (fmName === 'TMS_MGR_IMPORT_TR_REQUEST') {
-      const req = clauses.EXPORTING.IV_REQUEST;
-      const sys = clauses.EXPORTING.IV_SYSTEM;
-      const cli = clauses.EXPORTING.IV_CLIENT;
-      if (clauses.IMPORTING_TARGET.EV_TP_RET_CODE) {
-        this._assignIntoTarget(clauses.IMPORTING_TARGET.EV_TP_RET_CODE, 0, ctx);
+    // 2. Otherwise check declarative `mockFunctionModules` in the repo's `sandbox/hana-seed.json`
+    const mockRes = this.db.executeMockFunctionModule(fmName, { ...clauses.EXPORTING, ...clauses.CHANGING });
+    if (mockRes) {
+      this.callTrace.push({ depth: this.callDepth, target: `FM:${fmName} (seed mock)`, status: 'OK', durationMs: 0.1 });
+      this.externalCalls.push({ fm: fmName, mode: 'seed-mock', args: deepClone(clauses.EXPORTING), subrc: mockRes.subrc });
+      for (const [k, tVar] of Object.entries(clauses.IMPORTING_TARGET)) {
+        if (mockRes.importing[k] !== undefined) this._assignIntoTarget(tVar, mockRes.importing[k], ctx);
       }
-      if (clauses.IMPORTING_TARGET.ES_EXCEPTION) {
-        this._assignIntoTarget(clauses.IMPORTING_TARGET.ES_EXCEPTION, { TEXT: `Imported ${req} into ${sys}(${cli}) cleanly in HANA sandbox.` }, ctx);
+      for (const [k, tVar] of Object.entries(clauses.CHANGING_TARGET)) {
+        if (mockRes.changing[k] !== undefined) this._assignIntoTarget(tVar, mockRes.changing[k], ctx);
       }
-      this.logs.push({ msgty: 'S', message: `STMS Import of ${req} into ${sys}(${cli}) succeeded (tp RC=0).`, source: 'STMS' });
-      this.sy.SUBRC = 0;
+      for (const [k, tVar] of Object.entries(clauses.TABLES_TARGET)) {
+        if (mockRes.tables[k] !== undefined) this._writeLValue(tVar, mockRes.tables[k], ctx);
+      }
+      if (mockRes.log) this.logs.push(mockRes.log);
+      this.sy.SUBRC = mockRes.subrc;
       return;
     }
 
-    if (fmName === 'FUNCTION_INCLUDE_INFO') {
-      const fn = String(clauses.CHANGING.FUNCNAME || '').toUpperCase();
-      const res = this.db.select({ table: 'TFDIR', fields: ['PNAME', 'INCLUDE'], single: true, predicate: (r) => String(r.FUNCNAME || '').toUpperCase() === fn });
-      if (res.rows.length && clauses.CHANGING_TARGET.INCLUDE) {
-        const inc = `${String(res.rows[0].PNAME || '').slice(3)}U${res.rows[0].INCLUDE || ''}`;
-        this._writeLValue(clauses.CHANGING_TARGET.INCLUDE, inc, ctx);
-        this.sy.SUBRC = 0;
-      } else {
-        this.sy.SUBRC = 1;
-      }
-      return;
-    }
-
+    // 3. Generic fallback: no hardcoded SAP BAPI behavior — log external call & return sy-subrc = 0
+    this.callTrace.push({ depth: this.callDepth, target: `FM:${fmName} (external)`, status: 'EXTERNAL', durationMs: 0 });
+    this.externalCalls.push({ fm: fmName, mode: 'generic-noop', args: deepClone(clauses.EXPORTING), subrc: 0 });
     this.sy.SUBRC = 0;
   }
 
@@ -1567,8 +1733,8 @@ export class AbapRuntime {
       return !this.evalCondition(s.replace(/^NOT\s+/i, ''), ctx);
     }
 
-    // IS [NOT] INITIAL / BOUND / SUPPLIED
-    const mIs = s.match(/^([\s\S]+?)\s+IS\s+(NOT\s+)?(INITIAL|BOUND|SUPPLIED)$/i);
+    // IS [NOT] INITIAL / BOUND / SUPPLIED / ASSIGNED
+    const mIs = s.match(/^([\s\S]+?)\s+IS\s+(NOT\s+)?(INITIAL|BOUND|SUPPLIED|ASSIGNED)$/i);
     if (mIs) {
       const neg = Boolean(mIs[2]);
       const pred = mIs[3].toUpperCase();
@@ -1576,6 +1742,8 @@ export class AbapRuntime {
       let res = false;
       if (pred === 'SUPPLIED') {
         res = ctx.supplied?.has(lhsExpr.toUpperCase()) || false;
+      } else if (pred === 'ASSIGNED') {
+        res = Boolean(ctx.fieldSymbols?.[lhsExpr.toUpperCase()]);
       } else {
         const val = this.evalExpr(lhsExpr, ctx);
         if (pred === 'INITIAL') res = isInitial(val);
@@ -1711,8 +1879,8 @@ export class AbapRuntime {
     if (/^ABAP_TRUE$/i.test(s)) return 'X';
     if (/^ABAP_FALSE$/i.test(s)) return '';
 
-    // 8. Constructor expressions: VALUE / COND / SWITCH / CONV / CORRESPONDING / REDUCE / NEW
-    const mCtor = s.match(/^(VALUE|COND|SWITCH|CONV|CORRESPONDING|REDUCE|NEW)\s+([a-zA-Z0-9_\/#=>-]+)\s*\(([\s\S]*)\)$/i);
+    // 8. Constructor expressions: VALUE / COND / SWITCH / CONV / CORRESPONDING / REDUCE / NEW / FILTER
+    const mCtor = s.match(/^(VALUE|COND|SWITCH|CONV|CORRESPONDING|REDUCE|NEW|FILTER)\s+([a-zA-Z0-9_\/#=>-]+)\s*\(([\s\S]*)\)$/i);
     if (mCtor) {
       const kw = mCtor[1].toUpperCase();
       const type = mCtor[2].toUpperCase();
@@ -1724,6 +1892,7 @@ export class AbapRuntime {
       if (kw === 'REDUCE') return this._evalReduce(inner, ctx);
       if (kw === 'NEW') return this._evalNew(type, inner, ctx);
       if (kw === 'VALUE') return this._evalValue(type, inner, ctx);
+      if (kw === 'FILTER') return this._evalFilter(inner, ctx);
     }
 
     // 9. Built-in functional calls & method calls: `foo( ... )`, `obj->meth( ... )`, `cls=>meth( ... )`
@@ -1917,6 +2086,21 @@ export class AbapRuntime {
       }
     }
     return '';
+  }
+
+  _evalFilter(inner, ctx) {
+    // FILTER #( itab [EXCEPT] WHERE cond )
+    const m = inner.match(/^([\s\S]+?)\s+(EXCEPT\s+)?WHERE\s+([\s\S]+)$/i);
+    if (!m) return [];
+    const tbl = this.evalExpr(m[1].trim(), ctx);
+    const except = Boolean(m[2]);
+    const cond = m[3].trim();
+    if (!Array.isArray(tbl)) return [];
+    return tbl.filter(row => {
+      const rCtx = { ...ctx, locals: { ...ctx.locals, ...(typeof row === 'object' && row ? row : { TABLE_LINE: row }) } };
+      const ok = this.evalCondition(cond, rCtx);
+      return except ? !ok : ok;
+    }).map(deepClone);
   }
 
   _evalCorresponding(type, inner, ctx) {
@@ -2285,6 +2469,23 @@ export class AbapRuntime {
       }
     }
 
+    // Field-symbol access: `<fs>` or `<fs>-field`
+    if (s.startsWith('<')) {
+      const mFs = s.match(/^(<[a-zA-Z0-9_]+>)(?:-(.+))?$/);
+      if (mFs) {
+        const fs = ctx.fieldSymbols?.[mFs[1].toUpperCase()];
+        if (!fs) return undefined;
+        const v = fs.get();
+        return mFs[2] ? this._walkFields(v, mFs[2].split('-')) : v;
+      }
+    }
+
+    // Data reference dereference: `dref->*`
+    if (s.endsWith('->*')) {
+      const r = this._readLValue(s.slice(0, -3).trim(), ctx);
+      return r?.__abapRef ? r.value : undefined;
+    }
+
     // Object attribute chain: `lo_client->request`
     if (s.includes('->')) {
       const parts = s.split('->').map(p => p.trim());
@@ -2343,6 +2544,30 @@ export class AbapRuntime {
         }
         return;
       }
+    }
+
+    // Field-symbol write: `<fs> = val` or `<fs>-field = val`
+    if (s.startsWith('<')) {
+      const mFs = s.match(/^(<[a-zA-Z0-9_]+>)(?:-(.+))?$/);
+      if (mFs) {
+        const fs = ctx.fieldSymbols?.[mFs[1].toUpperCase()];
+        if (fs) {
+          if (mFs[2]) {
+            const cur = fs.get();
+            if (cur && typeof cur === 'object') this._setNestedField(cur, mFs[2].split('-').map(x => x.toUpperCase()), value);
+          } else {
+            fs.set(value);
+          }
+        }
+        return;
+      }
+    }
+
+    // Data reference write: `dref->* = val`
+    if (s.endsWith('->*')) {
+      const r = this._readLValue(s.slice(0, -3).trim(), ctx);
+      if (r?.__abapRef) r.value = value;
+      return;
     }
 
     // Object attribute write: `lo_client->propertytype_logon_popup = 0`
