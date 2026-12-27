@@ -1357,6 +1357,31 @@ function bindDynamicControls() {
     render();
   };
 
+  const btnSe38SaveVar = document.getElementById('btn-se38-save-var');
+  if (btnSe38SaveVar) btnSe38SaveVar.onclick = () => {
+    const vname = (prompt('Save Selection Screen Variant Name:', 'ZDEFAULT') || '').trim().toUpperCase();
+    if (!vname) return;
+    const params = {};
+    document.querySelectorAll('[data-se38-param]').forEach(el => {
+      params[el.dataset.se38Param] = el.dataset.se38Kind === 'flag' ? (el.checked ? 'X' : '') : el.value;
+    });
+    const key = `sap_bc_se38_variants_v1::${s.se38.progName}`;
+    const all = JSON.parse(localStorage.getItem(key) || '{}');
+    all[vname] = params;
+    localStorage.setItem(key, JSON.stringify(all));
+    setStatus('success', `Saved variant ${vname} for ${s.se38.progName}.`);
+    renderStatusBar();
+  };
+  const btnSe38LoadVar = document.getElementById('btn-se38-load-var');
+  if (btnSe38LoadVar) btnSe38LoadVar.onclick = () => {
+    const key = `sap_bc_se38_variants_v1::${s.se38.progName}`;
+    const all = JSON.parse(localStorage.getItem(key) || '{}');
+    const names = Object.keys(all);
+    if (!names.length) { setStatus('info', `No saved variants for ${s.se38.progName}.`); renderStatusBar(); return; }
+    const pick = (prompt(`Available variants: ${names.join(', ')}\nEnter variant name:`, names[0]) || '').trim().toUpperCase();
+    if (all[pick]) { s.se38.params = { ...all[pick] }; setStatus('success', `Loaded variant ${pick}.`); render(); }
+  };
+
   const se37Sel = document.getElementById('se37-fm-select');
   if (se37Sel) se37Sel.onchange = e => { s.se37.fmName = e.target.value; s.se37.inputs = {}; s.se37.lastResult = null; render(); };
   const btnSe37Exec = document.getElementById('btn-se37-exec');
@@ -1722,6 +1747,48 @@ document.addEventListener('click', (e) => {
     });
     setStatus('info', `Selected method ${mname} — Double-click to move to its ABAP code.`);
     renderStatusBar();
+    return;
+  }
+
+  const f4Btn = e.target.closest('[data-f4-param]');
+  if (f4Btn) {
+    const pname = f4Btn.dataset.f4Param;
+    const ptype = (f4Btn.dataset.f4Type || '').toUpperCase();
+    const dtel = MODEL.ddic?.[ptype];
+    const doma = dtel?.domain ? MODEL.ddic?.[dtel.domain] : (MODEL.ddic?.[ptype]?.kind === 'DOMA' ? MODEL.ddic[ptype] : null);
+    let options = (doma?.fixedValues || []).map(v => `${v.value} (${v.description})`);
+    if (!options.length && ptype.includes('-')) {
+      const [tname, fname] = ptype.split('-');
+      const rows = DB.getTable(tname)?.rows || [];
+      options = [...new Set(rows.map(r => String(r[fname] ?? '')).filter(Boolean))].slice(0, 15);
+    }
+    if (!options.length) {
+      setStatus('info', `F4 Help for ${pname} (${ptype}): no fixed domain values or table rows found.`);
+      renderStatusBar();
+      return;
+    }
+    const picked = prompt(`F4 Value Help — ${pname} (${ptype}):\n${options.map((o, i) => `${i + 1}. ${o}`).join('\n')}\n\nEnter value:`, options[0].split(' ')[0]);
+    if (picked !== null) {
+      cur().se38.params[pname] = picked;
+      render();
+    }
+    return;
+  }
+
+  const alvExp = e.target.closest('[data-alv-export]');
+  if (alvExp) {
+    const idx = Number(alvExp.dataset.alvExport);
+    const alv = cur().runner?.lastResult?.alvOutputs?.[idx] || cur().se38?.lastResult?.alvOutputs?.[idx];
+    if (alv) {
+      const cols = alv.columns || [];
+      const csv = [cols.join(','), ...(alv.rows || []).map(r => cols.map(c => JSON.stringify(r[c] ?? '')).join(','))].join('\n');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+      a.download = `${(alv.title || 'alv_export').replace(/\W+/g, '_').toLowerCase()}.csv`;
+      a.click();
+      setStatus('success', `Exported ALV Grid (${alv.rows.length} rows) to CSV.`);
+      renderStatusBar();
+    }
     return;
   }
 
