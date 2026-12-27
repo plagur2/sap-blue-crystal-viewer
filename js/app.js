@@ -34,6 +34,11 @@ import {
   validateHanaSeed,
 } from './atc-callgraph.js';
 import {
+  getCompletionItems,
+  getLiveDiagnostics,
+  getElementInfo,
+} from './editor-intel.js';
+import {
   renderSe38,
   renderSe37,
   renderSe91,
@@ -1014,6 +1019,8 @@ function renderEditableAbapPanel(title, code) {
     <div class="editor-bar">
       <strong>&#9998; ${esc(title)}</strong>
       <div class="row">
+        <span id="ed-diag-badge" class="badge mono" title="Live ABAP diagnostics">OK</span>
+        <button id="btn-quick-fix" class="sap-btn hidden" title="Apply Quick-Fix (Ctrl+1)">&#9889; Quick-Fix (Ctrl+1)</button>
         <button id="btn-pretty-print" class="sap-btn" title="Pretty Printer (Shift+F1)">Pretty Printer</button>
         <button id="btn-syntax-check" class="sap-btn" title="Check Syntax (Ctrl+F2)">Check (Ctrl+F2)</button>
         <button id="btn-insert-pattern" class="sap-btn" title="Insert ABAP Pattern (Ctrl+F6)">Pattern</button>
@@ -1026,6 +1033,7 @@ function renderEditableAbapPanel(title, code) {
       <div class="abap-edit-stage">
         <pre id="abap-change-highlight" class="abap-edit-pre" aria-hidden="true">${highlightAbapCodeBlock(code, MODEL)}</pre>
         <textarea id="abap-change-textarea" class="abap-edit-ta" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off">${esc(code)}</textarea>
+        <div id="abap-ac-popup" class="ac-popup hidden"></div>
       </div>
     </div>
   </div>`;
@@ -1178,6 +1186,75 @@ function bindDynamicControls() {
   const editTa = document.getElementById('abap-change-textarea');
   const editPre = document.getElementById('abap-change-highlight');
   const editGutter = document.getElementById('abap-change-gutter');
+  const acPopup = document.getElementById('abap-ac-popup');
+  const diagBadge = document.getElementById('ed-diag-badge');
+  const btnQuickFix = document.getElementById('btn-quick-fix');
+  let acState = { open: false, items: [], replaceLen: 0, idx: 0 };
+  let activeQuickFix = null;
+
+  const closeAc = () => { acState.open = false; acPopup?.classList.add('hidden'); };
+  const renderAc = () => {
+    if (!acPopup || !acState.open || !acState.items.length) { closeAc(); return; }
+    acPopup.innerHTML = acState.items.map((it, i) =>
+      `<div class="ac-item ${i === acState.idx ? 'ac-sel' : ''}" data-ac-idx="${i}">
+        <span class="mono"><strong>${esc(it.label)}</strong></span>
+        <span class="muted">${esc(it.kind)}${it.detail ? ' · ' + esc(it.detail) : ''}</span>
+      </div>`
+    ).join('');
+    acPopup.classList.remove('hidden');
+    acPopup.querySelectorAll('[data-ac-idx]').forEach(el => {
+      el.onmousedown = ev => { ev.preventDefault(); applyAcItem(Number(el.dataset.acIdx)); };
+    });
+  };
+  const applyAcItem = (idx) => {
+    const it = acState.items[idx];
+    if (!it || !editTa) return;
+    const pos = editTa.selectionStart;
+    const start = Math.max(0, pos - acState.replaceLen);
+    editTa.value = editTa.value.slice(0, start) + it.insertText + editTa.value.slice(pos);
+    const newPos = start + it.insertText.length;
+    editTa.selectionStart = editTa.selectionEnd = newPos;
+    closeAc();
+    syncLiveHighlight();
+    editTa.focus();
+  };
+  const triggerAc = () => {
+    if (!editTa) return;
+    const res = getCompletionItems({
+      code: editTa.value,
+      cursorOffset: editTa.selectionStart,
+      model: MODEL,
+      db: DB,
+      currentObjectName: s.objectName,
+      currentMethodName: s.activeMethod || '',
+    });
+    if (!res.items.length) { closeAc(); return; }
+    acState = { open: true, items: res.items, replaceLen: res.replaceLen, idx: 0 };
+    renderAc();
+  };
+
+  const updateLiveDiagnostics = () => {
+    if (!editTa || !diagBadge) return;
+    const diags = getLiveDiagnostics(editTa.value, s.objectName || 'ABAP');
+    const errs = diags.filter(d => d.severity === 'error').length;
+    const warns = diags.filter(d => d.severity === 'warning').length;
+    diagBadge.textContent = errs ? `${errs} err${warns ? `, ${warns} warn` : ''}` : (warns ? `${warns} warn` : 'Syntax OK');
+    diagBadge.style.color = errs ? 'var(--error)' : (warns ? 'var(--warning)' : 'var(--success)');
+    activeQuickFix = diags.find(d => d.quickFix)?.quickFix || null;
+    if (btnQuickFix) {
+      btnQuickFix.classList.toggle('hidden', !activeQuickFix);
+      if (activeQuickFix) btnQuickFix.title = `Quick-Fix (Ctrl+1): ${activeQuickFix.label}`;
+    }
+  };
+  if (btnQuickFix) btnQuickFix.onclick = () => {
+    if (activeQuickFix && editTa) {
+      editTa.value = activeQuickFix.apply(editTa.value);
+      syncLiveHighlight();
+      setStatus('success', `Applied Quick-Fix: ${activeQuickFix.label}`);
+      renderStatusBar();
+    }
+  };
+
   const syncLiveHighlight = () => {
     if (!editTa || !editPre) return;
     editPre.innerHTML = highlightAbapCodeBlock(editTa.value, MODEL);
@@ -1188,14 +1265,36 @@ function bindDynamicControls() {
     editPre.scrollTop = editTa.scrollTop;
     editPre.scrollLeft = editTa.scrollLeft;
     if (editGutter) editGutter.scrollTop = editTa.scrollTop;
+    updateLiveDiagnostics();
   };
   if (editTa) {
-    editTa.oninput = syncLiveHighlight;
+    updateLiveDiagnostics();
+    editTa.oninput = () => {
+      syncLiveHighlight();
+      const before = editTa.value.slice(0, editTa.selectionStart);
+      if (/(?:->|=>)$/.test(before)) triggerAc();
+      else if (acState.open) triggerAc();
+    };
     editTa.onscroll = () => {
       if (editPre) { editPre.scrollTop = editTa.scrollTop; editPre.scrollLeft = editTa.scrollLeft; }
       if (editGutter) editGutter.scrollTop = editTa.scrollTop;
     };
     editTa.onkeydown = (e) => {
+      if (e.ctrlKey && e.code === 'Space') { e.preventDefault(); triggerAc(); return; }
+      if (e.ctrlKey && e.key === '1' && activeQuickFix) {
+        e.preventDefault();
+        editTa.value = activeQuickFix.apply(editTa.value);
+        syncLiveHighlight();
+        setStatus('success', `Applied Quick-Fix: ${activeQuickFix.label}`);
+        renderStatusBar();
+        return;
+      }
+      if (acState.open) {
+        if (e.key === 'ArrowDown') { e.preventDefault(); acState.idx = (acState.idx + 1) % acState.items.length; renderAc(); return; }
+        if (e.key === 'ArrowUp') { e.preventDefault(); acState.idx = (acState.idx - 1 + acState.items.length) % acState.items.length; renderAc(); return; }
+        if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); applyAcItem(acState.idx); return; }
+        if (e.key === 'Escape') { e.preventDefault(); closeAc(); return; }
+      }
       if (e.key === 'Tab') {
         e.preventDefault();
         const st = editTa.selectionStart, en = editTa.selectionEnd;
@@ -1891,6 +1990,38 @@ document.addEventListener('dblclick', (e) => {
 
 // Keyboard shortcuts (F3 Back, F8 Run, Ctrl+F Find, Ctrl+Shift+F Repo Search, Ctrl+Shift+F3 Where-Used, Ctrl+G Go to Line)
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'F2' && !e.ctrlKey && !e.shiftKey) {
+    e.preventDefault();
+    const s = cur();
+    let sym = s.selectedToken || '';
+    const ta = document.getElementById('abap-change-textarea');
+    if (ta && document.activeElement === ta) {
+      const pos = ta.selectionStart;
+      const left = ta.value.slice(0, pos).match(/[a-zA-Z0-9_\/~]*$/)?.[0] || '';
+      const right = ta.value.slice(pos).match(/^[a-zA-Z0-9_\/~]*/)?.[0] || '';
+      sym = left + right;
+    }
+    const info = getElementInfo({
+      symbol: sym || s.objectName || s.ddicName,
+      code: ta ? ta.value : getActiveEditorCode(),
+      model: MODEL,
+      currentObjectName: s.objectName,
+      currentMethodName: s.activeMethod || '',
+    });
+    document.getElementById('f2-element-card')?.remove();
+    if (info) {
+      const card = document.createElement('div');
+      card.id = 'f2-element-card';
+      card.className = 'f2-card';
+      card.innerHTML = `<div class="modal-head"><span>F2 Element Info — <span class="mono">${esc(info.title)}</span></span><button class="sap-btn" style="padding:1px 6px" onclick="this.closest('#f2-element-card').remove()">&times;</button></div>
+        <div class="modal-body" style="gap:6px">
+          <div><span class="badge">${esc(info.kind)}</span> <strong>${esc(info.description)}</strong></div>
+          ${(info.details || []).map(d => `<div class="mono muted">${esc(d)}</div>`).join('')}
+        </div>`;
+      document.body.appendChild(card);
+    }
+    return;
+  }
   if (e.key === 'F1' && e.ctrlKey) {
     e.preventDefault();
     cur().editMode = !cur().editMode;
