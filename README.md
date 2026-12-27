@@ -1,32 +1,31 @@
-# SAP Blue Crystal ABAP Viewer (SE24 / SE11 / SEGW / SE80)
+# SAP Blue Crystal ABAP Workbench & Live Runtime Viewer
 
-A standalone, zero-build **SAP GUI Blue Crystal** read-only ABAP browser that connects **live** to any compatible `abapGit` / VS Code ADT GitHub repository — no SAP GUI installation required.
+A lightweight, zero-framework, in-browser **SAP Blue Crystal ABAP Workbench** that connects live to any `abapGit` / VS Code ADT GitHub repository, lets you browse, edit, create, debug, unit-test, and execute real ABAP 7.40+ code against a local in-memory HANA DB, and sync changes straight back to GitHub.
 
-- **Live Site (GitHub Pages)**: https://plagur2.github.io/sap-blue-crystal-viewer/
-- **Default Connected Repo**: `plagur2/abap-ado-transport-sync` (`main`)
-- **Deep Link Any Repo**: `https://plagur2.github.io/sap-blue-crystal-viewer/?repo=<owner>/<repo>&branch=<branch>`
+## Key Capabilities
 
----
+| Transaction / Feature | Description |
+| :--- | :--- |
+| **`SE24`** | Class & Interface Builder with Form/Source views, Where-Used (`Ctrl+Shift+F3`), Double-Click navigation, Type Hierarchy, `+ Add Method`, **Display ↔ Change Mode (`Ctrl+F1`)**, Pretty Printer (`Shift+F1`), Syntax Check (`Ctrl+F2`), Pattern (`Ctrl+F6`), and **Live F8 Test Runner**. |
+| **`SE80` (`+ New`)** | Create Classes (`CLAS`), Interfaces (`INTF`), Exceptions (`ZCX_*`), Unit Tests (`FOR TESTING`), Programs (`PROG`), Function Modules (`FUNC`), DDIC (`TABL`/`STRU`/`TTYP`/`DOMA`/`DTEL`/`DDLS`), and Message Classes (`MSAG`) in-browser. |
+| **`SE38`** | Executable ABAP Program editor with auto-generated Selection Screens (`PARAMETERS` / `SELECT-OPTIONS`) and `F8` ABAP List (`WRITE`) output. |
+| **`SE37`** | Function Builder executing real repo Function Modules or declarative `mockFunctionModules` (`F8` Single Test). |
+| **`SE11`** | ABAP Dictionary browser for Tables, Structures, Table Types, Data Elements, Domains, and **CDS Views (`DDLS`) with Live Data Preview (`F8`)**. |
+| **`SE16N`** | Local HANA In-Memory Data Browser, **SQL Console** (`INNER`/`LEFT OUTER JOIN`, `GROUP BY`, `HAVING`, `CASE WHEN`, `COALESCE`, plan warnings), Mock HTTP state editor, and **Snapshot Export/Import JSON**. |
+| **`/h` Debugger** | Classic SAP Desktop 3 Interactive Debugger with gutter breakpoints, `F5`/`F6`/`F7`/`F8`, Call Stack, and live Variable Inspector (`Locals`, `me->*`, `SY-*`). |
+| **`Ctrl+Shift+F10`** | Built-in **ABAP Unit Test Runner** (`CL_ABAP_UNIT_ASSERT`, `CL_OSQL_TEST_ENVIRONMENT`, `class_setup`/`setup`/`teardown`/`class_teardown`). |
+| **`SE09` / `SE10` / `STMS`** | Transport Organizer & Import Queue Simulator executing live `IF_EX_CTS_REQUEST_CHECK` release BAdIs & import guards against `E070`/`E07T`/`E071`. |
+| **`SEGW` & `/IWFND/GW_CLIENT`** | Auto-discovered OData V2 services with live `$metadata`, `GET EntitySet`, `GET Entity`, and `POST FunctionImport` execution against `DPC_EXT`. |
+| **`SE91` / `SE18` / `SE19` / `ST22` / `SLG1` / `SM59`** | Message Maintenance, BAdI Builder, Short Dump viewer, Application Log viewer, and RFC/HTTP Destination configuration. |
+| **`ATC` / `CALLGRAPH` / `DIFF`** | Static Code Inspector checks, interactive SVG Call/Dependency Graph, and GitHub Branch/PR Diff Mode. |
+| **Live GitHub Sync & Starter Template** | Review unified diffs and commit/open PRs directly to GitHub, or bootstrap a fresh ABAP project in one click via `plagur2/abap-viewer-starter-template`. |
 
-## Features (Full Read-Only SAP ABAP Editor Experience)
+## Architecture & Separation of Concerns
+- **100% Generic Runtime**: This viewer contains **zero hardcoded SAP BAPI/FM business logic**. All repository-specific seed tables, mock HTTP responses, declarative `mockFunctionModules`, and F8 test scenarios live inside each ABAP repo's `sandbox/hana-seed.json` (validated against [`sandbox/hana-seed.schema.json`](sandbox/hana-seed.schema.json)).
+- **Minified Deployments**: GitHub Pages deployments run `esbuild` (`npm run build`) to minify JS/CSS and lazy-load the ABAP interpreter only when F8 / Unit Tests / SE09 / GW_CLIENT is invoked.
 
-1. **Authentic SAP GUI Blue Crystal Theme** (+ optional Dark toggle)
-   - Icy blue shell header, circular green Enter (`✓`) OK-Code bar, green Back (`F3`), yellow Exit (`/n`), red Cancel (`/i`), Blue Crystal SE24 tab bar, ALV grid striping, and classic SAP ABAP Editor syntax colors.
-2. **Authentic SAP OK-Code Command Field (`/n`, `/o`, `/i`)**
-   - Inside a transaction (`SE24`, `SE11`, `SEGW`), you must use **`/nSE11`** (replace session) or **`/oSE11`** (open in a new SAP session tab, up to 6 concurrent sessions).
-   - **`/n`** returns to **SAP Easy Access (`SESSION_MANAGER`)**, where bare `SE11`, `SE24`, or `SEGW` works directly; **`/i`** closes the current session.
-3. **Smart Double-Click Navigation & Where-Used (`Ctrl+Shift+F3`)**
-   - **Single-click** any identifier → highlights all occurrences in the editor and displays its inferred type/scope in the SAP Status Bar.
-   - **Double-click a usage** of a local variable → jumps straight to its `DATA(...)` / `DATA` declaration line.
-   - **Double-click a definition** (local variable declaration, `METHOD foo.`, parameter row in Signature, attribute row in Attributes tab, class header, or SE11 DDIC object) → opens the **Where-Used List** dock at the bottom (scoped to the method for locals/params, or repository-wide for globals/methods/attributes/DDIC).
-   - **Double-click a method call** (`mo_diff_utils->build_git_push_payload`, `zcl_...=>is_code_object`) → resolves the receiver's declared type and jumps directly into the target method's ABAP code.
-4. **Full ABAP Editor View Features**
-   - **SE24 Tabs**: *Properties, Interfaces, Friends, Attributes, Methods, Events, Types, Aliases*
-   - **Form-Based / Source Code-Based**, **Public / Protected / Private Sections**, **Local Defs (`CCDEF`) / Local Imps (`CCIMP`) / Unit Tests**, **Signature** toggle, **Code Folding (`−`/`+`)**, **In-Editor Find (`Ctrl+F`)**, **Go to Line (`Ctrl+G`)**, **Word Wrap**, **Copy ABAP**, **Type Hierarchy**, **SE80 Expandable Object Tree**, and **Repository Code Scanner (`Ctrl+Shift+F`)**.
-5. **In-Browser ABAP Method Runner (`SE24 F8`) & Local HANA DB (`SE16N`)**
-   - **Execute real ABAP 7.40+ methods directly in the UI** (`▶ Run (F8)` from any class, method row, or editor): auto-generates DDIC-typed parameter forms (dropdowns for domain fixed values, checkboxes for flags, JSON editors for structures/tables), runs real Open SQL against an in-memory HANA-like database, and displays structured ALV outputs, unified diffs, HANA SQL trace, mock HTTP traffic, ABAP call stack, BAL/STMS logs, and DB mutations.
-   - **SE16N Data Browser & HANA SQL Console (`/nSE16N` / `/oSE16N`)**: inspect and edit local HANA tables live, run ad-hoc HANA SQL queries (`SELECT`, `UPDATE`, `DELETE`, `SHOW TABLES`), toggle mock PR approvals/merges, and reset to seed at any time.
-   - **Generic Repo-Driven Seed Contract**: drop a `sandbox/hana-seed.json` (or `.sap-sandbox.json`) into any ABAP repo with `tables`, `mockHttp`, and `scenarios`—the viewer auto-discovers and loads it live from GitHub with zero viewer-side hardcoding.
-5. **Connect Any Compatible GitHub Repository**
-   - Click **Connect GitHub Repo** to load any public repo (or private repo with a session-only GitHub PAT) using `abapGit` / VS Code ADT file formats (`*.clas.abap`, `*.clas.xml`, `*.clas.locals_def/imp.abap`, `*.intf.abap`, `*.prog.abap`, `*.doma.xml`, `*.dtel.xml`, `*.tabl.xml`, `*.ttyp.xml`, `*.tabl.asdbtab`, `*.stru.asstruc`, `*.ddls.asddls`).
-   - Dynamically discovers **SEGW** OData V2 services from any `*MPC_EXT*` / `*DPC_EXT*` classes in the connected repository.
+## Verification
+```bash
+# Runs parser, navigation, local HANA DB, ABAP runtime, SE24 F8 & SE16N suites
+/System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc -m tests/verify.js
+```
