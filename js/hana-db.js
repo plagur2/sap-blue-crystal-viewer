@@ -367,37 +367,12 @@ export class HanaDB {
       return { columns: ['TABLE_NAME', 'ROW_COUNT', 'PRIMARY_KEYS', 'DESCRIPTION'], rows, message: `${rows.length} table(s) in local HANA DB.` };
     }
 
-    // SELECT <cols> FROM <table> [WHERE ...] [ORDER BY ...] [LIMIT n]
-    const mSel = sql.match(/^SELECT\s+([\s\S]+?)\s+FROM\s+([a-zA-Z0-9_]+)(?:\s+WHERE\s+([\s\S]+?))?(?:\s+ORDER\s+BY\s+([\s\S]+?))?(?:\s+LIMIT\s+(\d+))?$/i);
-    if (mSel) {
-      const colExpr = mSel[1].trim();
-      const table = mSel[2].toUpperCase();
-      const whereStr = mSel[3]?.trim() || '';
-      const orderStr = mSel[4]?.trim() || '';
-      const limit = mSel[5] ? Number(mSel[5]) : 0;
-
-      const predicate = whereStr ? this._compileSimpleWhere(whereStr) : null;
-      const orderBy = orderStr
-        ? orderStr.split(',').map(p => {
-            const toks = p.trim().split(/\s+/);
-            return { field: toks[0], desc: /^DESC/i.test(toks[1] || '') };
-          })
-        : [];
-
-      const aggM = colExpr.match(/^(COUNT|MAX|MIN|SUM)\s*\(\s*([a-zA-Z0-9_*]+)\s*\)$/i);
-      if (aggM) {
-        const res = this.selectAggregate({ table, fn: aggM[1], field: aggM[2], predicate, sqlText: sql });
-        const key = `${aggM[1].toUpperCase()}(${aggM[2].toUpperCase()})`;
-        return { columns: [key], rows: [{ [key]: res.value }], message: `1 row returned (${aggM[1].toUpperCase()} = ${res.value}).` };
+    // SELECT <cols> FROM <table> [AS alias] [INNER|LEFT OUTER JOIN ...] [WHERE ...] [GROUP BY ...] [HAVING ...] [ORDER BY ...] [LIMIT n]
+    if (/^SELECT\b/i.test(sql)) {
+      if (this._externalSqlDriver) {
+        return this._externalSqlDriver.executeSql(sql, this.tables);
       }
-
-      const fields = colExpr === '*' ? ['*'] : colExpr.split(',').map(c => c.trim().toUpperCase());
-      const res = this.select({ table, fields, predicate, orderBy, sqlText: sql });
-      const rows = limit > 0 ? res.rows.slice(0, limit) : res.rows;
-      const cols = fields[0] === '*'
-        ? (this.getTable(table).columns.length ? this.getTable(table).columns : Object.keys(rows[0] || {}))
-        : fields;
-      return { columns: cols, rows, message: `${rows.length} row(s) selected from ${table} (sy-subrc = ${res.subrc}).` };
+      return this._executeSelectSql(sql);
     }
 
     // UPDATE <table> SET col = val [, ...] [WHERE ...]
@@ -433,6 +408,228 @@ export class HanaDB {
     }
 
     throw new Error(`Unsupported SQL syntax: "${sql}". Supported: SELECT, UPDATE, DELETE, SHOW TABLES.`);
+  }
+
+  setSqlDriver(driver) {
+    this._externalSqlDriver = driver || null;
+  }
+
+  _evalSqlExpr(expr, row, groupRows = null) {
+    const e = String(expr || '').trim();
+    // Aggregate functions: COUNT(*), SUM(col), MAX(col), MIN(col), AVG(col)
+    const aggM = e.match(/^(COUNT|SUM|MAX|MIN|AVG)\s*\(\s*([a-zA-Z0-9_.*]+)\s*\)$/i);
+    if (aggM && groupRows) {
+      const fn = aggM[1].toUpperCase();
+      const col = aggM[2].toUpperCase();
+      if (fn === 'COUNT') return col === '*' ? groupRows.length : groupRows.filter(r => r[col] !== undefined && r[col] !== '').length;
+      const nums = groupRows.map(r => Number(this._getJoinedField(r, col) || 0));
+      if (!nums.length) return 0;
+      if (fn === 'SUM') return nums.reduce((a, b) => a + b, 0);
+      if (fn === 'MAX') return Math.max(...nums);
+      if (fn === 'MIN') return Math.min(...nums);
+      if (fn === 'AVG') return +(nums.reduce((a, b) => a + b, 0) / nums.length).toFixed(2);
+    }
+    // COALESCE(a, b, ...)
+    const coalM = e.match(/^COALESCE\s*\(([\s\S]+)\)$/i);
+    if (coalM) {
+      for (const arg of coalM[1].split(',')) {
+        const v = this._evalSqlExpr(arg.trim(), row, groupRows);
+        if (v !== null && v !== undefined && v !== '') return v;
+      }
+      return '';
+    }
+    // CASE WHEN col = val THEN x [WHEN ...] [ELSE y] END
+    const caseM = e.match(/^CASE\s+([\s\S]+?)\s+END$/i);
+    if (caseM) {
+      const body = caseM[1];
+      const elseM = body.match(/\bELSE\s+([\s\S]+)$/i);
+      const whenPart = elseM ? body.slice(0, elseM.index) : body;
+      const rxW = /\bWHEN\s+([\s\S]+?)\s+THEN\s+([\s\S]+?)(?=\bWHEN\b|$)/gi;
+      let wm;
+      while ((wm = rxW.exec(whenPart)) !== null) {
+        if (this._compileSimpleWhere(wm[1].trim())(row)) {
+          return this._evalSqlExpr(wm[2].trim(), row, groupRows);
+        }
+      }
+      return elseM ? this._evalSqlExpr(elseM[1].trim(), row, groupRows) : '';
+    }
+    if ((e.startsWith("'") && e.endsWith("'")) || /^-?\d+(\.\d+)?$/.test(e)) {
+      return this._parseSqlLiteral(e);
+    }
+    return this._getJoinedField(row, e.toUpperCase());
+  }
+
+  _getJoinedField(row, col) {
+    if (col in row) return row[col];
+    const dot = col.indexOf('.');
+    if (dot > 0) {
+      const bare = col.slice(dot + 1);
+      if (bare in row) return row[bare];
+    }
+    return '';
+  }
+
+  _executeSelectSql(sql) {
+    const mHead = sql.match(/^SELECT\s+([\s\S]+?)\s+FROM\s+([a-zA-Z0-9_]+)(?:\s+(?:AS\s+)?([a-zA-Z0-9_]+))?([\s\S]*)$/i);
+    if (!mHead) throw new Error(`Invalid SELECT syntax: "${sql}"`);
+    const colExpr = mHead[1].trim();
+    const baseTable = mHead[2].toUpperCase();
+    const rawAlias = mHead[3] && !/^(INNER|LEFT|RIGHT|JOIN|WHERE|GROUP|HAVING|ORDER|LIMIT)$/i.test(mHead[3]) ? mHead[3].toUpperCase() : '';
+    let rest = rawAlias ? mHead[4] : ((mHead[3] ? ' ' + mHead[3] : '') + mHead[4]);
+
+    const baseTab = this.getTable(baseTable);
+    const alias1 = rawAlias || baseTable;
+    let workingRows = baseTab.rows.map(r => {
+      const out = { ...r };
+      for (const [k, v] of Object.entries(r)) out[`${alias1}.${k}`] = v;
+      return out;
+    });
+
+    // Parse 0..N INNER / LEFT [OUTER] JOIN clauses
+    const joinRx = /^\s*(INNER|LEFT(?:\s+OUTER)?)\s+JOIN\s+([a-zA-Z0-9_]+)(?:\s+(?:AS\s+)?([a-zA-Z0-9_]+))?\s+ON\s+([a-zA-Z0-9_.]+)\s*=\s*([a-zA-Z0-9_.]+)/i;
+    let jm;
+    while ((jm = rest.match(joinRx)) !== null) {
+      const isLeft = /^LEFT/i.test(jm[1]);
+      const jTable = jm[2].toUpperCase();
+      const jAlias = (jm[3] || jTable).toUpperCase();
+      const leftKey = jm[4].toUpperCase();
+      const rightKey = jm[5].toUpperCase();
+      const rightRows = this.getTable(jTable).rows;
+      const joined = [];
+      for (const lrow of workingRows) {
+        const lv = String(this._getJoinedField(lrow, leftKey) ?? '');
+        let matched = false;
+        for (const rrow of rightRows) {
+          const rObj = { ...rrow };
+          for (const [k, v] of Object.entries(rrow)) rObj[`${jAlias}.${k}`] = v;
+          const rv = String(this._getJoinedField(rObj, rightKey) ?? '');
+          if (lv === rv) {
+            matched = true;
+            joined.push({ ...rObj, ...lrow, ...Object.fromEntries(Object.entries(rrow).map(([k, v]) => [`${jAlias}.${k}`, v])) });
+          }
+        }
+        if (!matched && isLeft) joined.push({ ...lrow });
+      }
+      workingRows = joined;
+      rest = rest.slice(jm[0].length);
+    }
+
+    // Extract WHERE / GROUP BY / HAVING / ORDER BY / LIMIT
+    const extractClause = (rx) => {
+      const m = rest.match(rx);
+      if (!m) return '';
+      rest = rest.replace(m[0], '');
+      return m[1].trim();
+    };
+    const limitStr = extractClause(/\bLIMIT\s+(\d+)\s*$/i);
+    const orderStr = extractClause(/\bORDER\s+BY\s+([\s\S]+?)(?=\bLIMIT\b|$)/i);
+    const havingStr = extractClause(/\bHAVING\s+([\s\S]+?)(?=\bORDER\s+BY\b|\bLIMIT\b|$)/i);
+    const groupStr = extractClause(/\bGROUP\s+BY\s+([\s\S]+?)(?=\bHAVING\b|\bORDER\s+BY\b|\bLIMIT\b|$)/i);
+    const whereStr = extractClause(/\bWHERE\s+([\s\S]+?)(?=\bGROUP\s+BY\b|\bHAVING\b|\bORDER\s+BY\b|\bLIMIT\b|$)/i);
+
+    const planWarnings = [];
+    if (!whereStr && baseTab.rows.length > 0 && !groupStr) {
+      planWarnings.push(`Full table scan on ${baseTable} (no WHERE clause).`);
+    } else if (whereStr && baseTab.keys.length && !baseTab.keys.some(k => new RegExp(`\\b${k}\\b`, 'i').test(whereStr))) {
+      planWarnings.push(`Non-key WHERE scan on ${baseTable} (primary keys: ${baseTab.keys.join(', ')}).`);
+    }
+
+    if (whereStr) {
+      const pred = this._compileSimpleWhere(whereStr);
+      workingRows = workingRows.filter(pred);
+    }
+
+    // Parse projection list (respecting parentheses for COALESCE / CASE / aggregates)
+    const projSpecs = colExpr === '*' ? null : colExpr.split(/,(?![^(]*\))/).map(raw => {
+      const s = raw.trim();
+      const asM = s.match(/^([\s\S]+?)\s+AS\s+([a-zA-Z0-9_]+)$/i);
+      const expr = asM ? asM[1].trim() : s;
+      const label = (asM ? asM[2] : expr.replace(/^[a-zA-Z0-9_]+\./, '')).toUpperCase();
+      return { expr, label };
+    });
+
+    const hasAgg = projSpecs && projSpecs.some(p => /^(COUNT|SUM|MAX|MIN|AVG)\s*\(/i.test(p.expr));
+    let outRows = [];
+    if (groupStr || hasAgg) {
+      const groupCols = groupStr ? groupStr.split(',').map(c => c.trim().toUpperCase()) : [];
+      const groups = new Map();
+      for (const r of workingRows) {
+        const gk = groupCols.map(c => String(this._getJoinedField(r, c) ?? '')).join('\u0001');
+        if (!groups.has(gk)) groups.set(gk, []);
+        groups.get(gk).push(r);
+      }
+      if (!groups.size && !groupCols.length) groups.set('', []);
+      for (const gRows of groups.values()) {
+        const rep = gRows[0] || {};
+        const proj = {};
+        for (const spec of (projSpecs || [])) {
+          proj[spec.label] = this._evalSqlExpr(spec.expr, rep, gRows);
+        }
+        outRows.push(proj);
+      }
+      if (havingStr) {
+        const hPred = this._compileSimpleWhere(havingStr);
+        outRows = outRows.filter(hPred);
+      }
+    } else if (projSpecs) {
+      outRows = workingRows.map(r => {
+        const proj = {};
+        for (const spec of projSpecs) proj[spec.label] = this._evalSqlExpr(spec.expr, r);
+        return proj;
+      });
+    } else {
+      outRows = workingRows.map(r => {
+        const clean = {};
+        for (const [k, v] of Object.entries(r)) if (!k.includes('.')) clean[k] = v;
+        return clean;
+      });
+    }
+
+    if (orderStr) {
+      const orderBy = orderStr.split(',').map(p => {
+        const toks = p.trim().split(/\s+/);
+        return { field: toks[0].toUpperCase().replace(/^[A-Z0-9_]+\./, ''), desc: /^DESC/i.test(toks[1] || '') };
+      });
+      outRows.sort((a, b) => {
+        for (const o of orderBy) {
+          const av = a[o.field] ?? '', bv = b[o.field] ?? '';
+          const cmp = (typeof av === 'number' && typeof bv === 'number') ? av - bv : String(av).localeCompare(String(bv));
+          if (cmp !== 0) return o.desc ? -cmp : cmp;
+        }
+        return 0;
+      });
+    }
+
+    const limit = limitStr ? Number(limitStr) : 0;
+    if (limit > 0) outRows = outRows.slice(0, limit);
+    const cols = projSpecs
+      ? projSpecs.map(p => p.label)
+      : (baseTab.columns.length ? baseTab.columns : Object.keys(outRows[0] || {}));
+
+    const warnTxt = planWarnings.length ? ` ⚠ ${planWarnings.join(' ')}` : '';
+    return {
+      columns: cols,
+      rows: outRows,
+      planWarnings,
+      message: `${outRows.length} row(s) selected from ${baseTable}.${warnTxt}`,
+    };
+  }
+
+  /**
+   * Live SE11 CDS View (DDLS) Data Preview: parses `select from <base> { fields }` and executes against HanaDB.
+   */
+  previewCdsView(ddlsSource) {
+    const clean = String(ddlsSource || '').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+    const m = clean.match(/\bselect\s+from\s+([a-zA-Z0-9_]+)(?:\s+as\s+([a-zA-Z0-9_]+))?([\s\S]*?)\{([\s\S]*?)\}/i);
+    if (!m) throw new Error('Could not parse CDS view `select from <table> { ... }` definition.');
+    const baseTable = m[1].toUpperCase();
+    const fieldsRaw = m[4]
+      .split(',')
+      .map(f => f.trim().replace(/^key\s+/i, '').replace(/@[^\s]+\s*/g, '').trim())
+      .filter(f => f && !f.startsWith('_'));
+    const selectList = fieldsRaw.length ? fieldsRaw.join(', ') : '*';
+    const sql = `SELECT ${selectList} FROM ${baseTable}`;
+    return this.executeSql(sql);
   }
 
   _parseSqlLiteral(raw) {
