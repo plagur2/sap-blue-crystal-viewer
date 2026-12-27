@@ -24,6 +24,7 @@ import { esc, renderAbapEditor, computeFoldRanges } from './editor.js';
 import { HanaDB } from './hana-db.js';
 import { renderSe24TestRunner, renderSe16n } from './runner-ui.js';
 import { renderDebuggerView } from './debugger-ui.js';
+import { renderSe09, renderStms, executeSe09Release, executeStmsImport } from './cts-ui.js';
 import {
   renderSe38,
   renderSe37,
@@ -46,7 +47,7 @@ async function ensureRuntimeLoaded() {
   return RUNTIME;
 }
 
-const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59']);
+const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SE09', 'SE10', 'STMS']);
 const MAX_SESSIONS = 6;
 const RECENT_KEY = 'sap_bc_recent_repos_v1';
 const TOKEN_KEY = 'sap_bc_gh_token_v1';
@@ -91,6 +92,8 @@ function createSession(tcode = 'SE24') {
     se38: { progName: '', params: {}, lastResult: null },
     se37: { fmName: '', inputs: {}, lastResult: null },
     se91: { className: '' },
+    se09: { lastResult: null },
+    stms: { lastResult: null },
     history: [],
   };
 }
@@ -969,6 +972,8 @@ function renderEasyAccess() {
       <button data-exec-cmd="ST22" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">ST22 — Short Dumps</strong><div class="muted">${(DB.runtimeDumps || []).length} captured runtime error(s) / exception trace(s).</div></button>
       <button data-exec-cmd="SLG1" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SLG1 — Application Log</strong><div class="muted">${(DB.appLogs || []).length} recorded MESSAGE / BAL log entry(ies).</div></button>
       <button data-exec-cmd="SM59" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM59 — RFC / HTTP Destinations</strong><div class="muted">Inspect &amp; edit mock HTTP destinations for <code>CL_HTTP_CLIENT</code>.</div></button>
+      <button data-exec-cmd="SE09" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE09 / SE10 — Transport Organizer</strong><div class="muted">Browse <code>E070</code>/<code>E071</code> requests &amp; run Release BAdI checks live.</div></button>
+      <button data-exec-cmd="STMS" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">STMS — Import Queue Simulator</strong><div class="muted">Promote released transports DEV &#8594; QAS with live Import Guard checks.</div></button>
     </div>
   </div>`;
 }
@@ -1055,6 +1060,8 @@ function render() {
   else if (s.tcode === 'ST22') main.innerHTML = renderSt22({ db: DB });
   else if (s.tcode === 'SLG1') main.innerHTML = renderSlg1({ db: DB });
   else if (s.tcode === 'SM59') main.innerHTML = renderSm59({ db: DB });
+  else if (s.tcode === 'SE09' || s.tcode === 'SE10') main.innerHTML = renderSe09({ model: MODEL, db: DB, se09State: s.se09 });
+  else if (s.tcode === 'STMS') main.innerHTML = renderStms({ model: MODEL, db: DB, stmsState: s.stms });
   else main.innerHTML = renderSegw();
 
   bindDynamicControls();
@@ -1450,6 +1457,29 @@ document.addEventListener('click', (e) => {
     });
     setStatus('info', `Selected method ${mname} — Double-click to move to its ABAP code.`);
     renderStatusBar();
+    return;
+  }
+
+  const se09Rel = e.target.closest('[data-se09-release]');
+  if (se09Rel) {
+    (async () => {
+      const rt = await ensureRuntimeLoaded();
+      const res = executeSe09Release({ model: MODEL, db: DB, runtime: rt, trkorr: se09Rel.dataset.se09Release });
+      cur().se09.lastResult = res;
+      setStatus(res.ok ? 'success' : 'error', res.ok ? res.message : res.error);
+      render();
+    })();
+    return;
+  }
+  const stmsImp = e.target.closest('[data-stms-import]');
+  if (stmsImp) {
+    (async () => {
+      const rt = await ensureRuntimeLoaded();
+      const res = executeStmsImport({ model: MODEL, db: DB, runtime: rt, trkorr: stmsImp.dataset.stmsImport, targetSys: 'QAS' });
+      cur().stms.lastResult = res;
+      setStatus(res.ok ? 'success' : 'error', res.ok ? res.message : res.error);
+      render();
+    })();
     return;
   }
 
