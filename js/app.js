@@ -1472,7 +1472,23 @@ function bindDynamicControls() {
   const btnDbgF7 = document.getElementById('btn-dbg-f7');
   if (btnDbgF7) btnDbgF7.onclick = () => { app.debugSession?.stepReturn(); render(); };
   const btnDbgF8 = document.getElementById('btn-dbg-f8');
-  if (btnDbgF8) btnDbgF8.onclick = () => { app.debugSession?.continueRun(); render(); };
+  if (btnDbgF8) btnDbgF8.onclick = () => {
+    app.debugSession?.continueRun();
+    if (app.debugSession?.lastWatchHit) {
+      setStatus('success', `Watchpoint hit: ${app.debugSession.lastWatchHit}`);
+      app.debugSession.lastWatchHit = '';
+    }
+    render();
+  };
+  const btnDbgWp = document.getElementById('btn-dbg-wp');
+  if (btnDbgWp) btnDbgWp.onclick = () => {
+    const vn = (prompt('Watchpoint variable name (breaks when value changes):', '') || '').trim().toUpperCase();
+    if (vn && app.debugSession) {
+      app.debugSession.addWatchpoint(vn);
+      setStatus('success', `Watchpoint added on ${vn}. Press F8 to run until ${vn} changes.`);
+      render();
+    }
+  };
   const btnDbgStop = document.getElementById('btn-dbg-stop');
   if (btnDbgStop) btnDbgStop.onclick = () => { app.debugSession = null; s.viewMode = 'runner'; setStatus('info', 'Exited ABAP Debugger.'); render(); };
 
