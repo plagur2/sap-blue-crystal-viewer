@@ -155,6 +155,8 @@ export function renderAbapEditor({
   findOpen = false,
   findQuery = '',
   findCount = 0,
+  breakpoints = null,
+  debugLine = 0,
 }) {
   const lines = (code || '').split(/\r?\n/);
   const foldRanges = computeFoldRanges(lines);
@@ -179,14 +181,18 @@ export function renderAbapEditor({
     const foldBadge = isFolded
       ? `<span class="fold-badge" data-fold-line="${lineNo}">… ${foldRanges[lineNo] - lineNo} lines hidden</span>`
       : '';
+    const hasBp = breakpoints && breakpoints.has(lineNo);
+    const isDebugCur = debugLine === lineNo;
+    const bpDot = `<button class="bp-dot ${hasBp ? 'bp-active' : ''}" data-bp-line="${lineNo}" title="${hasBp ? 'Remove Breakpoint' : 'Set Breakpoint'}">${isDebugCur ? '&#9654;' : (hasBp ? '&#9679;' : '')}</button>`;
     const lineCls = [
       'code-line',
       jumpLine === lineNo ? 'line-jump' : '',
+      isDebugCur ? 'line-debug-cur' : '',
       isHidden ? 'line-folded-hidden' : '',
     ].filter(Boolean).join(' ');
 
     return `<div class="${lineCls}" data-code-line="${lineNo}">
-      <span class="code-gutter">${foldBtn}<span>${lineNo}</span></span>
+      <span class="code-gutter">${bpDot}${foldBtn}<span>${lineNo}</span></span>
       <span class="code-text">${highlightAbapLine(ln, { model, selectedToken, findQuery, lineNo })}${foldBadge}</span>
     </div>`;
   }).join('');
