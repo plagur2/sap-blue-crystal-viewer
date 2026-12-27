@@ -325,6 +325,7 @@ export class AbapRuntime {
     this.logs = [];
     this.externalCalls = [];
     this.writeOutput = [];
+    this.alvOutputs = [];
     this.sy = this._defaultSy();
     this._indexConstants();
   }
@@ -422,6 +423,7 @@ export class AbapRuntime {
     this.logs = [];
     this.externalCalls = [];
     this.writeOutput = [];
+    this.alvOutputs = [];
     this.sy = this._defaultSy();
     this.db.clearRunTraces();
 
@@ -466,6 +468,7 @@ export class AbapRuntime {
         httpTrace: [...this.db.httpTrace],
         externalCalls: [...this.externalCalls],
         writeOutput: [...this.writeOutput],
+        alvOutputs: [...this.alvOutputs],
         logs: [...this.logs],
       };
     } catch (err) {
@@ -516,6 +519,7 @@ export class AbapRuntime {
         httpTrace: [...this.db.httpTrace],
         externalCalls: [...this.externalCalls],
         writeOutput: [...this.writeOutput],
+        alvOutputs: [...this.alvOutputs],
         logs: [...this.logs],
       };
     }
@@ -551,7 +555,7 @@ export class AbapRuntime {
   executeProgram({ progName, params = {} }) {
     const t0 = nowMs();
     this.steps = 0; this.callDepth = 0; this.callTrace = []; this.logs = [];
-    this.externalCalls = []; this.writeOutput = []; this.sy = this._defaultSy();
+    this.externalCalls = []; this.writeOutput = []; this.alvOutputs = []; this.sy = this._defaultSy();
     this.db.clearRunTraces();
 
     const up = String(progName || '').toUpperCase();
@@ -587,13 +591,14 @@ export class AbapRuntime {
         sqlTrace: [...this.db.sqlTrace],
         mutations: [...this.db.mutations],
         writeOutput: [...this.writeOutput],
+        alvOutputs: [...this.alvOutputs],
         logs: [...this.logs],
       };
     } catch (err) {
       this._flushAppLogs();
       const msg = err instanceof FlowSignal ? (err.payload?.message || err.kind) : (err.message || String(err));
       if (err instanceof FlowSignal && err.kind === 'RETURN') {
-        return { ok: true, progName: up, sy: { ...this.sy }, durationMs: +(nowMs() - t0).toFixed(2), steps: this.steps, sqlTrace: [...this.db.sqlTrace], mutations: [...this.db.mutations], writeOutput: [...this.writeOutput], logs: [...this.logs] };
+        return { ok: true, progName: up, sy: { ...this.sy }, durationMs: +(nowMs() - t0).toFixed(2), steps: this.steps, sqlTrace: [...this.db.sqlTrace], mutations: [...this.db.mutations], writeOutput: [...this.writeOutput], alvOutputs: [...this.alvOutputs], logs: [...this.logs] };
       }
       this._recordDump('PROG_RUNTIME_ERROR', up, msg);
       return { ok: false, progName: up, error: msg, sy: { ...this.sy }, durationMs: +(nowMs() - t0).toFixed(2), sqlTrace: [...this.db.sqlTrace], mutations: [...this.db.mutations], writeOutput: [...this.writeOutput], logs: [...this.logs] };
@@ -961,6 +966,30 @@ export class AbapRuntime {
         const updated = deserializeJsonToAbap(parsed, args.DATA);
         return { returning: undefined, exporting: {}, changing: { DATA: updated } };
       }
+    }
+
+    // CL_SALV_TABLE (SAP ALV Grid Display)
+    if (cls === 'CL_SALV_TABLE') {
+      if (m === 'FACTORY') {
+        const rows = Array.isArray(args.T_TABLE) ? deepClone(args.T_TABLE) : [];
+        const salvObj = { __abapObj: true, className: 'CL_SALV_TABLE', attrs: { _ROWS: rows, _TITLE: 'ALV Grid Output' } };
+        return { returning: undefined, exporting: { R_SALV_TABLE: salvObj }, changing: { T_TABLE: rows } };
+      }
+      if (m === 'DISPLAY' && instance) {
+        const rows = Array.isArray(instance.attrs._ROWS) ? instance.attrs._ROWS : [];
+        const cols = rows.length && typeof rows[0] === 'object' ? Object.keys(rows[0]) : ['VALUE'];
+        this.alvOutputs.push({ title: instance.attrs._TITLE || 'ALV Grid Output', columns: cols, rows: deepClone(rows) });
+        return { returning: undefined, exporting: {}, changing: {} };
+      }
+      if (m === 'GET_FUNCTIONS' || m === 'GET_COLUMNS' || m === 'GET_DISPLAY_SETTINGS') {
+        return { returning: { __abapObj: true, className: 'CL_SALV_HELPER', attrs: { _PARENT: instance } }, exporting: {}, changing: {} };
+      }
+    }
+    if (cls === 'CL_SALV_HELPER' && instance) {
+      if (m === 'SET_LIST_HEADER' && instance.attrs._PARENT) {
+        instance.attrs._PARENT.attrs._TITLE = String(args.VALUE ?? args.__POS_0 ?? 'ALV Grid Output');
+      }
+      return { returning: undefined, exporting: {}, changing: {} };
     }
 
     // CL_ABAP_UNIT_ASSERT
@@ -1471,6 +1500,16 @@ export class AbapRuntime {
       this._writeLValue(mCondense[1].trim(), mCondense[2] ? cur.replace(/\s+/g, '') : cur.replace(/\s+/g, ' '), ctx);
       return;
     }
+
+    // ULINE / SKIP / NEW-LINE / FORMAT (ABAP List Formatting)
+    if (/^ULINE\b/i.test(s)) { this.writeOutput.push('─'.repeat(72)); return; }
+    if (/^NEW-LINE\b/i.test(s)) { this.writeOutput.push(''); return; }
+    if (/^SKIP\b/i.test(s)) {
+      const cnt = Math.min(20, Math.max(1, Number(s.replace(/^SKIP\s*/i, '').trim()) || 1));
+      for (let i = 0; i < cnt; i++) this.writeOutput.push('');
+      return;
+    }
+    if (/^FORMAT\b/i.test(s)) return;
 
     // WRITE [: /] expr ... (supports /, /pos(len), chained commas, and basic format suffixes)
     if (/^WRITE\b/i.test(s)) {

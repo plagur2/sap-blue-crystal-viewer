@@ -4,6 +4,7 @@
  */
 import { esc, renderAbapEditor } from './editor.js';
 import { splitAbapStatements } from './abap-parser.js';
+import { renderInteractiveAlvGrid } from './runner-ui.js';
 
 const ABAP_KEYWORDS_SET = new Set([
   'REPORT','PROGRAM','INCLUDE','CLASS','ENDCLASS','INTERFACE','ENDINTERFACE','PUBLIC','PROTECTED','PRIVATE','SECTION',
@@ -188,7 +189,13 @@ export function renderSe38({ model, session, se38State }) {
         </div>
       </div>
       ${selParams.length ? `<form id="se38-sel-form" class="sap-panel sap-panel-pad stack" style="background:var(--gutter-bg)">
-        <strong>Selection Screen (PARAMETERS / SELECT-OPTIONS)</strong>
+        <div class="row-between">
+          <strong>Selection Screen (PARAMETERS / SELECT-OPTIONS)</strong>
+          <div class="row">
+            <button type="button" id="btn-se38-save-var" class="sap-btn" style="padding:2px 7px;font-size:11px">Save Variant</button>
+            <button type="button" id="btn-se38-load-var" class="sap-btn" style="padding:2px 7px;font-size:11px">Get Variant</button>
+          </div>
+        </div>
         <div class="grid-2">
           ${selParams.map(p => {
             const val = se38State.params[p.name] ?? p.default ?? '';
@@ -196,7 +203,10 @@ export function renderSe38({ model, session, se38State }) {
               return `<label class="row"><input type="checkbox" data-se38-param="${esc(p.name)}" data-se38-kind="flag" ${val === 'X' ? 'checked' : ''} /><strong class="mono">${esc(p.name)}</strong><span class="muted">(${esc(p.type)})</span></label>`;
             }
             return `<label class="stack" style="gap:2px"><span class="mono"><strong>${esc(p.name)}</strong> <span class="muted">(${esc(p.kind)} ${esc(p.type)})</span></span>
-              <input type="text" class="sap-input mono" data-se38-param="${esc(p.name)}" data-se38-kind="text" value="${esc(val)}" placeholder="${esc(p.default || '')}" /></label>`;
+              <div class="row" style="gap:4px">
+                <input type="text" class="sap-input mono" style="flex:1" data-se38-param="${esc(p.name)}" data-se38-kind="text" value="${esc(val)}" placeholder="${esc(p.default || '')}" />
+                <button type="button" class="sap-btn" style="padding:2px 6px" data-f4-param="${esc(p.name)}" data-f4-type="${esc(p.type)}" title="F4 Value Help">F4</button>
+              </div></label>`;
           }).join('')}
         </div>
       </form>` : ''}
@@ -204,11 +214,12 @@ export function renderSe38({ model, session, se38State }) {
 
     ${res ? `<div class="sap-panel sap-panel-pad stack">
       <div class="row-between">
-        <strong>${res.ok ? '&#10004; ABAP List Output' : '&#10006; Runtime Error'} — <span class="mono">${esc(activeName)}</span></strong>
+        <strong>${res.ok ? '&#10004; ABAP List / ALV Output' : '&#10006; Runtime Error'} — <span class="mono">${esc(activeName)}</span></strong>
         <span class="muted mono">${res.durationMs} ms · ${res.sqlTrace?.length || 0} SQL · ${res.mutations?.length || 0} DB write(s) · SY-SUBRC=${res.sy?.SUBRC ?? 0}</span>
       </div>
       ${!res.ok ? `<div class="status-error" style="padding:8px;border-radius:3px">${esc(res.error)}</div>` : ''}
-      <pre class="mono" style="background:var(--editor-bg);border:1px solid var(--border);padding:10px;border-radius:3px;min-height:80px;max-height:260px;overflow:auto">${esc((res.writeOutput || []).join('\n') || '(No WRITE output produced)')}</pre>
+      ${(res.alvOutputs || []).map((alv, i) => renderInteractiveAlvGrid(alv, i)).join('')}
+      ${(res.writeOutput?.length || !res.alvOutputs?.length) ? `<pre class="mono" style="background:var(--editor-bg);border:1px solid var(--border);padding:10px;border-radius:3px;min-height:80px;max-height:260px;overflow:auto">${esc((res.writeOutput || []).join('\n') || '(No WRITE output produced)')}</pre>` : ''}
     </div>` : ''}
 
     ${renderAbapEditor({ code: prog.fullSource || '', model, title: `SE38 Source: ${prog.name}`, selectedToken: session.selectedToken, jumpLine: session.jumpLine })}

@@ -101,6 +101,34 @@ function renderValueView(val, depth = 0) {
 /* =====================================================================
    SE24 F8 — TEST / EXECUTE CLASS & METHOD VIEW
    ===================================================================== */
+export function renderInteractiveAlvGrid(alv, idx = 0) {
+  const cols = alv.columns || [];
+  const rows = alv.rows || [];
+  // Compute numeric column sums for ALV totals row
+  const sums = {};
+  let hasNumeric = false;
+  for (const c of cols) {
+    const nums = rows.map(r => (typeof r === 'object' ? r[c] : r)).filter(v => typeof v === 'number' && !Number.isNaN(v));
+    if (nums.length && nums.length === rows.length) {
+      sums[c] = +nums.reduce((a, b) => a + b, 0).toFixed(2);
+      hasNumeric = true;
+    }
+  }
+  return `<div class="sap-panel sap-panel-pad stack" style="background:var(--gutter-bg)">
+    <div class="row-between">
+      <strong>&#9638; ${esc(alv.title || 'ALV Grid Output')} <span class="muted mono">(${rows.length} row(s))</span></strong>
+      <button class="sap-btn" data-alv-export="${idx}" style="padding:2px 8px;font-size:11px">&#8681; Export CSV</button>
+    </div>
+    <div class="table-wrap" style="max-height:300px;overflow:auto"><table class="alv">
+      <thead><tr>${cols.map(c => `<th class="mono">${esc(c)}</th>`).join('')}</tr></thead>
+      <tbody>
+        ${rows.map(r => `<tr>${cols.map(c => `<td class="mono">${esc(typeof r === 'object' ? (r[c] ?? '') : r)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${Math.max(1, cols.length)}" class="muted text-center">0 rows</td></tr>`}
+        ${hasNumeric ? `<tr style="font-weight:700;background:var(--toolbar-bg)">${cols.map((c, ci) => `<td class="mono">${ci === 0 && sums[c] === undefined ? '&Sigma; Total' : (sums[c] !== undefined ? sums[c] : '')}</td>`).join('')}</tr>` : ''}
+      </tbody>
+    </table></div>
+  </div>`;
+}
+
 export function renderSe24TestRunner({ model, db, runtime, session, runnerState }) {
   const obj = model.oo[session.objectName];
   if (!obj) return `<div class="sap-panel sap-panel-pad muted">Select a class in SE24 first.</div>`;
@@ -233,7 +261,7 @@ export function renderSe24TestRunner({ model, db, runtime, session, runnerState 
 
       <div class="sap-tabbar">
         <button data-runner-rtab="output" class="sap-tab ${rTab === 'output' ? 'sap-tab-active' : 'sap-tab-idle'}">Output Parameters</button>
-        <button data-runner-rtab="write" class="sap-tab ${rTab === 'write' ? 'sap-tab-active' : 'sap-tab-idle'}">List Output (WRITE) (${res.writeOutput?.length || 0})</button>
+        <button data-runner-rtab="write" class="sap-tab ${rTab === 'write' ? 'sap-tab-active' : 'sap-tab-idle'}">List / ALV (${(res.writeOutput?.length || 0) + (res.alvOutputs?.length || 0)})</button>
         <button data-runner-rtab="sql" class="sap-tab ${rTab === 'sql' ? 'sap-tab-active' : 'sap-tab-idle'}">HANA SQL Trace (${res.sqlTrace?.length || 0})</button>
         <button data-runner-rtab="http" class="sap-tab ${rTab === 'http' ? 'sap-tab-active' : 'sap-tab-idle'}">Mock HTTP / API (${res.httpTrace?.length || 0})</button>
         <button data-runner-rtab="ext" class="sap-tab ${rTab === 'ext' ? 'sap-tab-active' : 'sap-tab-idle'}">External Calls (${res.externalCalls?.length || 0})</button>
@@ -251,6 +279,9 @@ export function renderSe24TestRunner({ model, db, runtime, session, runnerState 
           ${res.exceptionAttrs ? `<div><strong>Exception Attributes:</strong>${renderValueView(res.exceptionAttrs)}</div>` : ''}
         </div>`;
       } else {
+        if (res.alvOutputs?.length) {
+          html += res.alvOutputs.map((alv, i) => renderInteractiveAlvGrid(alv, i)).join('');
+        }
         if (res.writeOutput?.length) {
           html += `<div><strong>ABAP List Output (WRITE):</strong><pre class="json-view mono" style="margin-top:4px;background:var(--editor-bg,#f8fafc)">${esc(res.writeOutput.join('\n'))}</pre></div>`;
         }
@@ -263,14 +294,17 @@ export function renderSe24TestRunner({ model, db, runtime, session, runnerState 
         for (const [k, v] of Object.entries(res.changing || {})) {
           html += `<div><strong>CHANGING ${esc(k)}:</strong>${renderValueView(v)}</div>`;
         }
-        if (!res.writeOutput?.length && res.returning === undefined && !Object.keys(res.exporting || {}).length && !Object.keys(res.changing || {}).length) {
-          html += `<div class="muted">Method completed with no returning/exporting parameters or WRITE output (check Call Stack, Logs, and DB Changes tabs).</div>`;
+        if (!res.alvOutputs?.length && !res.writeOutput?.length && res.returning === undefined && !Object.keys(res.exporting || {}).length && !Object.keys(res.changing || {}).length) {
+          html += `<div class="muted">Method completed with no returning/exporting parameters or List/ALV output (check Call Stack, Logs, and DB Changes tabs).</div>`;
         }
       }
     } else if (rTab === 'write') {
-      html += !res.writeOutput?.length
-        ? `<div class="muted">No <code>WRITE</code> statements were executed in this run.</div>`
-        : `<div class="stack"><strong>ABAP List Output (${res.writeOutput.length} line(s))</strong><pre class="json-view mono" style="background:var(--editor-bg,#f8fafc)">${esc(res.writeOutput.join('\n'))}</pre></div>`;
+      html += (!res.writeOutput?.length && !res.alvOutputs?.length)
+        ? `<div class="muted">No <code>WRITE</code> or <code>CL_SALV_TABLE</code> outputs were produced in this run.</div>`
+        : `<div class="stack">
+            ${(res.alvOutputs || []).map((alv, i) => renderInteractiveAlvGrid(alv, i)).join('')}
+            ${res.writeOutput?.length ? `<strong>ABAP List Output (${res.writeOutput.length} line(s))</strong><pre class="json-view mono" style="background:var(--editor-bg,#f8fafc)">${esc(res.writeOutput.join('\n'))}</pre>` : ''}
+          </div>`;
     } else if (rTab === 'sql') {
       html += !res.sqlTrace?.length
         ? `<div class="muted">No HANA SQL statements executed in this run.</div>`
