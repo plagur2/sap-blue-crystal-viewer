@@ -39,6 +39,12 @@ import {
   getElementInfo,
 } from './editor-intel.js';
 import {
+  renderSt05Sat,
+  renderSm30,
+  renderSm37Sp01,
+  runBackgroundJob,
+} from './basis-tools.js';
+import {
   renderSe38,
   renderSe37,
   renderSe91,
@@ -63,7 +69,7 @@ async function ensureRuntimeLoaded() {
   return RUNTIME;
 }
 
-const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SM12', 'SU53', 'PFCG', 'SU01', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT', 'ATC', 'CALLGRAPH', 'DIFF']);
+const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SM12', 'SU53', 'PFCG', 'SU01', 'ST05', 'SAT', 'SM30', 'SM37', 'SP01', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT', 'ATC', 'CALLGRAPH', 'DIFF']);
 const MAX_SESSIONS = 6;
 const RECENT_KEY = 'sap_bc_recent_repos_v1';
 const TOKEN_KEY = 'sap_bc_gh_token_v1';
@@ -113,6 +119,7 @@ function createSession(tcode = 'SE24') {
     stms: { lastResult: null },
     gw: { serviceIdx: 0, method: 'GET', uri: '', body: '', lastResponse: null },
     diff: { base: '', head: '', result: null, error: '' },
+    sm30: { tableName: '' },
     history: [],
   };
 }
@@ -1008,6 +1015,9 @@ function renderEasyAccess() {
       <button data-exec-cmd="SM59" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM59 — RFC / HTTP Destinations</strong><div class="muted">Inspect &amp; edit mock HTTP destinations for <code>CL_HTTP_CLIENT</code>.</div></button>
       <button data-exec-cmd="SM12" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM12 — Lock Entries</strong><div class="muted">${(DB.locks || []).length} active lock entry(ies) from <code>ENQUEUE_*</code> &amp; Change Mode.</div></button>
       <button data-exec-cmd="SU53" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SU53 / PFCG — Authorizations</strong><div class="muted">${(DB.su53Log || []).length} failed <code>AUTHORITY-CHECK</code>(s) · edit roles &amp; <code>SY-UNAME</code>.</div></button>
+      <button data-exec-cmd="ST05" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">ST05 / SAT — SQL Trace &amp; Profiler</strong><div class="muted">${(DB.st05Trace || []).length} traced SQL statement(s) &amp; ABAP method hit-list profiler.</div></button>
+      <button data-exec-cmd="SM30" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM30 — Table Maintenance</strong><div class="muted">Inline editable customizing table grid backed by local HANA DB.</div></button>
+      <button data-exec-cmd="SM37" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM37 / SP01 — Jobs &amp; Spool</strong><div class="muted">Run SE38 background jobs &amp; inspect numbered Spool requests.</div></button>
       <button data-exec-cmd="SE09" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE09 / SE10 — Transport Organizer</strong><div class="muted">Browse <code>E070</code>/<code>E071</code> requests &amp; run Release BAdI checks live.</div></button>
       <button data-exec-cmd="STMS" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">STMS — Import Queue Simulator</strong><div class="muted">Promote released transports DEV &#8594; QAS with live Import Guard checks.</div></button>
       <button data-exec-cmd="/IWFND/GW_CLIENT" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">/IWFND/GW_CLIENT — OData Tester</strong><div class="muted">Execute live GET EntitySet, $metadata &amp; POST Function Imports against DPC_EXT.</div></button>
@@ -1115,6 +1125,9 @@ function render() {
   else if (s.tcode === 'SM12') main.innerHTML = renderSm12({ db: DB });
   else if (s.tcode === 'SU53') main.innerHTML = renderSu53({ db: DB });
   else if (s.tcode === 'PFCG' || s.tcode === 'SU01') main.innerHTML = renderPfcgSu01({ db: DB });
+  else if (s.tcode === 'ST05' || s.tcode === 'SAT') main.innerHTML = renderSt05Sat({ db: DB, tcode: s.tcode });
+  else if (s.tcode === 'SM30') main.innerHTML = renderSm30({ db: DB, sm30State: s.sm30 });
+  else if (s.tcode === 'SM37' || s.tcode === 'SP01') main.innerHTML = renderSm37Sp01({ model: MODEL, db: DB, tcode: s.tcode });
   else if (s.tcode === 'SE09' || s.tcode === 'SE10') main.innerHTML = renderSe09({ model: MODEL, db: DB, se09State: s.se09 });
   else if (s.tcode === 'STMS') main.innerHTML = renderStms({ model: MODEL, db: DB, stmsState: s.stms });
   else if (s.tcode === 'GW_CLIENT' || s.tcode === '/IWFND/GW_CLIENT') main.innerHTML = renderGwClient({ model: MODEL, gwState: s.gw });
@@ -1489,6 +1502,49 @@ function bindDynamicControls() {
     });
     setStatus(s.gw.lastResponse.status < 400 ? 'success' : 'error',
       `OData ${s.gw.method} ${s.gw.uri} -> HTTP ${s.gw.lastResponse.status} ${s.gw.lastResponse.reason} (${s.gw.lastResponse.durationMs} ms).`);
+    render();
+  };
+
+  const btnSt05Clear = document.getElementById('btn-st05-clear');
+  if (btnSt05Clear) btnSt05Clear.onclick = () => { DB.st05Trace = []; setStatus('info', 'Cleared ST05 SQL trace.'); render(); };
+  const btnSatClear = document.getElementById('btn-sat-clear');
+  if (btnSatClear) btnSatClear.onclick = () => { DB.satMap = {}; setStatus('info', 'Reset SAT profiler.'); render(); };
+  const sm30Sel = document.getElementById('sm30-table-select');
+  if (sm30Sel) sm30Sel.onchange = e => { s.sm30.tableName = e.target.value; render(); };
+  const btnSm30New = document.getElementById('btn-sm30-new-row');
+  if (btnSm30New) btnSm30New.onclick = () => {
+    const tab = DB.tables[s.sm30.tableName];
+    if (!tab) return;
+    const blank = {};
+    (tab.columns || []).forEach(c => { blank[c] = ''; });
+    tab.rows.push(blank);
+    render();
+  };
+  const btnSm30Save = document.getElementById('btn-sm30-save');
+  if (btnSm30Save) btnSm30Save.onclick = () => {
+    const tab = DB.tables[s.sm30.tableName];
+    if (!tab) return;
+    const rows = [];
+    document.querySelectorAll('#sm30-grid tbody tr[data-sm30-row]').forEach(tr => {
+      const obj = {};
+      tr.querySelectorAll('[data-sm30-col]').forEach(inp => { obj[inp.dataset.sm30Col] = inp.value; });
+      rows.push(obj);
+    });
+    tab.rows = rows;
+    DB.persist();
+    setStatus('success', `Saved ${rows.length} row(s) to ${tab.name} via SM30.`);
+    render();
+  };
+  const sm37Form = document.getElementById('sm37-run-form');
+  if (sm37Form) sm37Form.onsubmit = async e => {
+    e.preventDefault();
+    const progName = document.getElementById('sm37-prog-select')?.value;
+    const jobName = document.getElementById('sm37-job-name')?.value.trim() || 'Z_BG_JOB';
+    if (!progName) return;
+    const rt = await ensureRuntimeLoaded();
+    const job = runBackgroundJob({ db: DB, runtime: rt, jobName, progName });
+    setStatus(job.status === 'Finished' ? 'success' : 'error',
+      `Job ${job.jobName} (${job.progName}): ${job.status}${job.spoolId ? ` — Spool #${job.spoolId} created.` : '.'}`);
     render();
   };
 
