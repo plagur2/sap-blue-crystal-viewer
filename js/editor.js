@@ -144,6 +144,12 @@ function applyFindHighlight(escapedText, findQuery) {
   return escapedText.replace(rx, m => `<mark class="find-hit">${m}</mark>`);
 }
 
+export function highlightAbapCodeBlock(code, model) {
+  const lines = String(code || '').split(/\r?\n/);
+  const html = lines.map((ln, i) => highlightAbapLine(ln, { model, lineNo: i + 1 })).join('\n');
+  return String(code || '').endsWith('\n') ? html + '\n ' : html;
+}
+
 export function renderAbapEditor({
   code,
   model,

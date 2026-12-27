@@ -20,7 +20,7 @@ import {
   buildTypeHierarchy,
   scanRepository,
 } from './where-used.js';
-import { esc, renderAbapEditor, computeFoldRanges } from './editor.js';
+import { esc, renderAbapEditor, computeFoldRanges, highlightAbapCodeBlock } from './editor.js';
 import { HanaDB } from './hana-db.js';
 import { renderSe24TestRunner, renderSe16n } from './runner-ui.js';
 import { renderDebuggerView } from './debugger-ui.js';
@@ -1008,6 +1008,8 @@ function renderEasyAccess() {
 }
 
 function renderEditableAbapPanel(title, code) {
+  const lineCount = String(code || '').split(/\r?\n/).length;
+  const gutterNums = Array.from({ length: lineCount }, (_, i) => i + 1).join('\n');
   return `<div class="editor-shell">
     <div class="editor-bar">
       <strong>&#9998; ${esc(title)}</strong>
@@ -1019,7 +1021,13 @@ function renderEditableAbapPanel(title, code) {
         <button id="btn-cancel-edit" class="sap-btn">Switch to Display</button>
       </div>
     </div>
-    <textarea id="abap-change-textarea" class="sap-input mono" spellcheck="false" style="width:100%;min-height:420px;border:none;border-radius:0;padding:10px 12px;line-height:1.5;font-size:12.5px">${esc(code)}</textarea>
+    <div class="abap-edit-wrap">
+      <div id="abap-change-gutter" class="abap-edit-gutter" aria-hidden="true">${gutterNums}</div>
+      <div class="abap-edit-stage">
+        <pre id="abap-change-highlight" class="abap-edit-pre" aria-hidden="true">${highlightAbapCodeBlock(code, MODEL)}</pre>
+        <textarea id="abap-change-textarea" class="abap-edit-ta" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off">${esc(code)}</textarea>
+      </div>
+    </div>
   </div>`;
 }
 
@@ -1167,10 +1175,41 @@ function bindDynamicControls() {
     }
   };
 
+  const editTa = document.getElementById('abap-change-textarea');
+  const editPre = document.getElementById('abap-change-highlight');
+  const editGutter = document.getElementById('abap-change-gutter');
+  const syncLiveHighlight = () => {
+    if (!editTa || !editPre) return;
+    editPre.innerHTML = highlightAbapCodeBlock(editTa.value, MODEL);
+    if (editGutter) {
+      const cnt = editTa.value.split(/\r?\n/).length;
+      editGutter.textContent = Array.from({ length: cnt }, (_, i) => i + 1).join('\n');
+    }
+    editPre.scrollTop = editTa.scrollTop;
+    editPre.scrollLeft = editTa.scrollLeft;
+    if (editGutter) editGutter.scrollTop = editTa.scrollTop;
+  };
+  if (editTa) {
+    editTa.oninput = syncLiveHighlight;
+    editTa.onscroll = () => {
+      if (editPre) { editPre.scrollTop = editTa.scrollTop; editPre.scrollLeft = editTa.scrollLeft; }
+      if (editGutter) editGutter.scrollTop = editTa.scrollTop;
+    };
+    editTa.onkeydown = (e) => {
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        const st = editTa.selectionStart, en = editTa.selectionEnd;
+        editTa.value = editTa.value.slice(0, st) + '  ' + editTa.value.slice(en);
+        editTa.selectionStart = editTa.selectionEnd = st + 2;
+        syncLiveHighlight();
+      }
+    };
+  }
+
   const btnPretty = document.getElementById('btn-pretty-print');
   if (btnPretty) btnPretty.onclick = () => {
     const ta = document.getElementById('abap-change-textarea');
-    if (ta) { ta.value = prettyPrintAbap(ta.value); setStatus('success', 'Pretty Printer applied (keywords uppercased & indentation normalized).'); renderStatusBar(); }
+    if (ta) { ta.value = prettyPrintAbap(ta.value); syncLiveHighlight(); setStatus('success', 'Pretty Printer applied (keywords uppercased & indentation normalized).'); renderStatusBar(); }
   };
   const btnSyntax = document.getElementById('btn-syntax-check');
   if (btnSyntax) btnSyntax.onclick = () => {
@@ -1196,6 +1235,7 @@ function bindDynamicControls() {
     const snippet = generateAbapPattern(kind.toUpperCase(), rest.join(' '), MODEL);
     const pos = ta.selectionStart || ta.value.length;
     ta.value = ta.value.slice(0, pos) + '\n' + snippet + '\n' + ta.value.slice(pos);
+    syncLiveHighlight();
     setStatus('success', `Inserted ${kind.toUpperCase()} pattern.`);
     renderStatusBar();
   };
