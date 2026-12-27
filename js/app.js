@@ -20,8 +20,16 @@ import {
 } from './where-used.js';
 import { esc, renderAbapEditor, computeFoldRanges } from './editor.js';
 import { HanaDB } from './hana-db.js';
-import { AbapRuntime } from './abap-runtime.js';
 import { renderSe24TestRunner, renderSe16n } from './runner-ui.js';
+
+let _runtimeMod = null;
+async function ensureRuntimeLoaded() {
+  if (!_runtimeMod) _runtimeMod = await import('./abap-runtime.js');
+  if (!RUNTIME || RUNTIME.model !== MODEL || RUNTIME.db !== DB) {
+    RUNTIME = new _runtimeMod.AbapRuntime(MODEL, DB);
+  }
+  return RUNTIME;
+}
 
 const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N']);
 const MAX_SESSIONS = 6;
@@ -32,7 +40,7 @@ let MODEL = { oo: {}, ddic: {}, segw: [], fileMap: {}, sandboxSeed: null };
 let ORIGINAL_FILES = {};
 let DIRTY_FILES = {};
 let DB = new HanaDB();
-let RUNTIME = new AbapRuntime(MODEL, DB);
+let RUNTIME = null;
 let REPO_META = { owner: 'plagur2', repo: 'abap-ado-transport-sync', branch: 'main', commitSha: '', fileCount: 0 };
 
 function createSession(tcode = 'SE24') {
@@ -952,7 +960,7 @@ function rebuildModelWithDirtyFiles() {
     else merged[p] = content;
   }
   MODEL = buildModelFromFileMap(merged);
-  RUNTIME = new AbapRuntime(MODEL, DB);
+  RUNTIME = _runtimeMod ? new _runtimeMod.AbapRuntime(MODEL, DB) : null;
   saveDrafts(REPO_META.owner, REPO_META.repo, REPO_META.branch, DIRTY_FILES);
   updateSyncToolbarButton();
 }
@@ -1102,7 +1110,7 @@ function bindDynamicControls() {
   const btnRunnerReset = document.getElementById('btn-runner-reset-db');
   if (btnRunnerReset) btnRunnerReset.onclick = () => {
     DB.resetToSeed();
-    RUNTIME = new AbapRuntime(MODEL, DB);
+    RUNTIME = _runtimeMod ? new _runtimeMod.AbapRuntime(MODEL, DB) : null;
     s.runner.lastResult = null;
     setStatus('success', 'Reset local HANA DB & mock services back to repository seed.');
     render();
@@ -1121,7 +1129,7 @@ function bindDynamicControls() {
   const btnSe16Reset = document.getElementById('btn-se16-reset');
   if (btnSe16Reset) btnSe16Reset.onclick = () => {
     DB.resetToSeed();
-    RUNTIME = new AbapRuntime(MODEL, DB);
+    RUNTIME = _runtimeMod ? new _runtimeMod.AbapRuntime(MODEL, DB) : null;
     s.se16.sqlResult = null; s.se16.sqlError = '';
     setStatus('success', 'Reset local HANA DB & mock services back to repository seed.');
     render();
@@ -1176,7 +1184,8 @@ function collectRunnerInputsFromDom() {
   return inputs;
 }
 
-function openSe24Runner(methodName = '') {
+async function openSe24Runner(methodName = '') {
+  await ensureRuntimeLoaded();
   const s = cur();
   if (s.tcode !== 'SE24' || !MODEL.oo[s.objectName] || MODEL.oo[s.objectName].kind !== 'CLAS') {
     const firstClas = Object.keys(MODEL.oo).sort().find(n => MODEL.oo[n].kind === 'CLAS');
@@ -1199,13 +1208,14 @@ function openSe24Runner(methodName = '') {
   render();
 }
 
-function executeCurrentRunnerMethod(useExistingInputs = false) {
+async function executeCurrentRunnerMethod(useExistingInputs = false) {
   const s = cur();
   try {
+    const rt = await ensureRuntimeLoaded();
     if (!useExistingInputs) {
       s.runner.inputs = collectRunnerInputsFromDom();
     }
-    const res = RUNTIME.executeMethod({
+    const res = rt.executeMethod({
       className: s.objectName,
       methodName: s.runner.methodName,
       inputs: s.runner.inputs,
@@ -1665,7 +1675,7 @@ async function connectRepository({ owner, repo, branch, token = '', initialNav =
       seed: MODEL.sandboxSeed,
       storageKey: `sap_bc_hana_db_v1::${owner}/${repo}@${branch}`,
     });
-    RUNTIME = new AbapRuntime(MODEL, DB);
+    RUNTIME = _runtimeMod ? new _runtimeMod.AbapRuntime(MODEL, DB) : null;
     saveRecentRepo(owner, repo, branch);
 
     // Update shareable URL query params
