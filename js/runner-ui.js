@@ -233,6 +233,7 @@ export function renderSe24TestRunner({ model, db, runtime, session, runnerState 
 
       <div class="sap-tabbar">
         <button data-runner-rtab="output" class="sap-tab ${rTab === 'output' ? 'sap-tab-active' : 'sap-tab-idle'}">Output Parameters</button>
+        <button data-runner-rtab="write" class="sap-tab ${rTab === 'write' ? 'sap-tab-active' : 'sap-tab-idle'}">List Output (WRITE) (${res.writeOutput?.length || 0})</button>
         <button data-runner-rtab="sql" class="sap-tab ${rTab === 'sql' ? 'sap-tab-active' : 'sap-tab-idle'}">HANA SQL Trace (${res.sqlTrace?.length || 0})</button>
         <button data-runner-rtab="http" class="sap-tab ${rTab === 'http' ? 'sap-tab-active' : 'sap-tab-idle'}">Mock HTTP / API (${res.httpTrace?.length || 0})</button>
         <button data-runner-rtab="ext" class="sap-tab ${rTab === 'ext' ? 'sap-tab-active' : 'sap-tab-idle'}">External Calls (${res.externalCalls?.length || 0})</button>
@@ -250,6 +251,9 @@ export function renderSe24TestRunner({ model, db, runtime, session, runnerState 
           ${res.exceptionAttrs ? `<div><strong>Exception Attributes:</strong>${renderValueView(res.exceptionAttrs)}</div>` : ''}
         </div>`;
       } else {
+        if (res.writeOutput?.length) {
+          html += `<div><strong>ABAP List Output (WRITE):</strong><pre class="json-view mono" style="margin-top:4px;background:var(--editor-bg,#f8fafc)">${esc(res.writeOutput.join('\n'))}</pre></div>`;
+        }
         if (res.returning !== undefined) {
           html += `<div><strong>RETURNING Value:</strong>${renderValueView(res.returning)}</div>`;
         }
@@ -259,10 +263,14 @@ export function renderSe24TestRunner({ model, db, runtime, session, runnerState 
         for (const [k, v] of Object.entries(res.changing || {})) {
           html += `<div><strong>CHANGING ${esc(k)}:</strong>${renderValueView(v)}</div>`;
         }
-        if (res.returning === undefined && !Object.keys(res.exporting || {}).length && !Object.keys(res.changing || {}).length) {
-          html += `<div class="muted">Method completed with no returning/exporting parameters (check Call Stack, Logs, and DB Changes tabs).</div>`;
+        if (!res.writeOutput?.length && res.returning === undefined && !Object.keys(res.exporting || {}).length && !Object.keys(res.changing || {}).length) {
+          html += `<div class="muted">Method completed with no returning/exporting parameters or WRITE output (check Call Stack, Logs, and DB Changes tabs).</div>`;
         }
       }
+    } else if (rTab === 'write') {
+      html += !res.writeOutput?.length
+        ? `<div class="muted">No <code>WRITE</code> statements were executed in this run.</div>`
+        : `<div class="stack"><strong>ABAP List Output (${res.writeOutput.length} line(s))</strong><pre class="json-view mono" style="background:var(--editor-bg,#f8fafc)">${esc(res.writeOutput.join('\n'))}</pre></div>`;
     } else if (rTab === 'sql') {
       html += !res.sqlTrace?.length
         ? `<div class="muted">No HANA SQL statements executed in this run.</div>`
