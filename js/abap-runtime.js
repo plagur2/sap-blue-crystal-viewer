@@ -6,6 +6,7 @@
  */
 import { splitAbapStatements } from './abap-parser.js';
 import { matchRange, normalizeRowKeys } from './hana-db.js';
+import { recordRunMetrics } from './basis-tools.js';
 
 const MAX_STEPS = 80000;
 const MAX_CALL_DEPTH = 40;
@@ -452,6 +453,7 @@ export class AbapRuntime {
         args: normalizeRowKeys(inputs),
       });
       this._flushAppLogs();
+      recordRunMetrics(this.db, { sqlTrace: this.db.sqlTrace, callTrace: this.callTrace });
       return {
         ok: true,
         className: clsUp,
@@ -582,6 +584,7 @@ export class AbapRuntime {
     try {
       this._execBlock(parseMethodBlocks(execLines.join('\n')), ctx);
       this._flushAppLogs();
+      recordRunMetrics(this.db, { sqlTrace: this.db.sqlTrace, callTrace: this.callTrace });
       return {
         ok: true,
         progName: up,
@@ -663,6 +666,7 @@ export class AbapRuntime {
       this.sy.SUBRC = mockRes.subrc;
       if (mockRes.log) this.logs.push(mockRes.log);
       this._flushAppLogs();
+      recordRunMetrics(this.db, { sqlTrace: this.db.sqlTrace, callTrace: this.callTrace });
       return {
         ok: true, fmName: up, exporting: mockRes.importing, changing: mockRes.changing, tables: mockRes.tables,
         sy: { ...this.sy }, durationMs: +(nowMs() - t0).toFixed(2),
