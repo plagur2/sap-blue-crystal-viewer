@@ -7,8 +7,9 @@ even before installing Rust/Cargo.
 Usage:
   python3 native-engine/sap_local_server.py --repo /path/to/abap-repo --port 8000
 """
-import argparse, json, os, pathlib, re, sqlite3, time
+import argparse, json, mimetypes, os, pathlib, re, sqlite3, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlparse
 
 SUPPORTED_EXT = ('.abap', '.xml', '.asdbtab', '.asstruc', '.asddls', '.asbdef', 'hana-seed.json')
 
@@ -168,10 +169,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=8000)
     ap.add_argument('--repo', default='.')
+    ap.add_argument('--ui', default='')
     ap.add_argument('--db', default='sap_local.db')
     args = ap.parse_args()
 
     repo_dir = pathlib.Path(args.repo).resolve()
+    ui_dir = pathlib.Path(args.ui).resolve() if args.ui else pathlib.Path(__file__).resolve().parent.parent
     engine = SqliteHanaEngine(args.db)
     seed_file = repo_dir / 'sandbox' / 'hana-seed.json'
     if seed_file.exists():
@@ -193,10 +196,24 @@ def main():
         def log_message(self, *a): pass
 
         def do_GET(self):
-            if self.path == '/api/health':
+            req_path = urlparse(self.path).path
+            if req_path == '/api/health':
                 self._send(200, {'ok': True, 'engine': 'native-sqlite-local', 'sqliteVersion': engine.sqlite_version(), 'sysid': 'DEV', 'mandt': '100', 'repoDir': str(repo_dir)})
-            elif self.path == '/api/repo/files':
+            elif req_path == '/api/repo/files':
                 self._send(200, {'ok': True, 'files': collect_repo_files(repo_dir)})
+            elif not req_path.startswith('/api/'):
+                rel = 'index.html' if req_path in ('', '/') else req_path.lstrip('/')
+                target = (ui_dir / rel).resolve()
+                if str(target).startswith(str(ui_dir)) and target.is_file():
+                    ctype = mimetypes.guess_type(str(target))[0] or ('application/javascript' if target.suffix == '.js' else 'application/octet-stream')
+                    data = target.read_bytes()
+                    self.send_response(200)
+                    self.send_header('Content-Type', ctype)
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                self._send(404, {'ok': False, 'error': f'File not found: {rel}'})
             else:
                 self._send(404, {'ok': False, 'error': 'Unknown endpoint'})
 
