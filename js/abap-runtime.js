@@ -1472,11 +1472,27 @@ export class AbapRuntime {
       return;
     }
 
-    // WRITE [: /] expr ...
+    // WRITE [: /] expr ... (supports /, /pos(len), chained commas, and basic format suffixes)
     if (/^WRITE\b/i.test(s)) {
-      const body = s.replace(/^WRITE\s*:?\s*/i, '').replace(/^\/\s*/, '').trim();
-      const parts = splitTopLevel(body, ',').map(p => String(this.evalExpr(p.replace(/^\/\s*/, '').trim(), ctx) ?? ''));
-      this.writeOutput.push(parts.join(' '));
+      const body = s.replace(/^WRITE\s*:?\s*/i, '').trim();
+      const items = splitTopLevel(body, ',');
+      let lineBuf = [];
+      for (const rawItem of items) {
+        const startsNewLine = /^\//.test(rawItem.trim());
+        if (startsNewLine && lineBuf.length) {
+          this.writeOutput.push(lineBuf.join(' '));
+          lineBuf = [];
+        }
+        const cleaned = rawItem
+          .replace(/^\/(?:\d+)?(?:\(\d+\))?\s*/, '')
+          .replace(/\s+(?:COLOR\s+\S+|INTENSIFIED(?:\s+(?:ON|OFF))?|INVERSE(?:\s+(?:ON|OFF))?|NO-ZERO|NO-SIGN|LEFT-JUSTIFIED|RIGHT-JUSTIFIED|CENTERED)\b.*$/i, '')
+          .trim();
+        if (cleaned) {
+          const val = this.evalExpr(cleaned, ctx);
+          lineBuf.push(typeof val === 'object' && val !== null ? JSON.stringify(val) : String(val ?? ''));
+        }
+      }
+      if (lineBuf.length) this.writeOutput.push(lineBuf.join(' '));
       return;
     }
 
