@@ -1505,6 +1505,45 @@ export class AbapRuntime {
       return;
     }
 
+    // RAP EML: READ ENTITIES OF <bdef> ENTITY <ent> ... WITH <keys> RESULT [DATA(lt_res) | lt_res]
+    const mEmlRead = s.match(/^READ\s+ENTITIES\s+OF\s+([a-zA-Z0-9_]+)(?:\s+IN\s+LOCAL\s+MODE)?\s+ENTITY\s+([a-zA-Z0-9_]+)[\s\S]*?\bWITH\s+([\s\S]+?)\s+RESULT\s+(?:DATA\(\s*([a-zA-Z0-9_]+)\s*\)|([a-zA-Z0-9_]+))/i);
+    if (mEmlRead) {
+      const bdefName = mEmlRead[1].toUpperCase();
+      const targetVar = (mEmlRead[4] || mEmlRead[5]).toUpperCase();
+      const keys = this.evalExpr(mEmlRead[3].trim(), ctx);
+      const bdef = this.model?.ddic?.[bdefName];
+      const table = bdef?.persistentTable || bdef?.baseTable || bdefName;
+      const tab = this.db.getTable(table);
+      const keyArr = Array.isArray(keys) ? keys : (keys ? [keys] : []);
+      const matched = (tab?.rows || []).filter(r =>
+        !keyArr.length || keyArr.some(k => Object.entries(k).every(([kf, kv]) => String(r[kf.toUpperCase()] ?? '') === String(kv ?? '')))
+      );
+      this._writeLValue(targetVar, deepClone(matched), ctx);
+      this.sy.SUBRC = matched.length ? 0 : 4;
+      this.sy.DBCNT = matched.length;
+      return;
+    }
+
+    // RAP EML: MODIFY ENTITIES OF <bdef> ENTITY <ent> CREATE|UPDATE|DELETE ... FROM <itab>
+    const mEmlMod = s.match(/^MODIFY\s+ENTITIES\s+OF\s+([a-zA-Z0-9_]+)(?:\s+IN\s+LOCAL\s+MODE)?\s+ENTITY\s+([a-zA-Z0-9_]+)\s+(CREATE|UPDATE|DELETE)[\s\S]*?\bFROM\s+([\s\S]+?)(?:\s+(?:MAPPED|FAILED|REPORTED)\b|$)/i);
+    if (mEmlMod) {
+      const bdefName = mEmlMod[1].toUpperCase();
+      const op = mEmlMod[3].toUpperCase();
+      const rows = this.evalExpr(mEmlMod[4].trim(), ctx);
+      const bdef = this.model?.ddic?.[bdefName];
+      const table = bdef?.persistentTable || bdef?.baseTable || bdefName;
+      const arr = Array.isArray(rows) ? rows : (rows ? [rows] : []);
+      for (const r of arr) {
+        if (op === 'DELETE') {
+          this.db.deleteRows(table, row => Object.entries(r).every(([k, v]) => String(row[k.toUpperCase()] ?? '') === String(v ?? '')), `EML DELETE ${table}`);
+        } else {
+          this.db.modify(table, r, `EML ${op} ${table}`);
+        }
+      }
+      this.sy.SUBRC = 0;
+      return;
+    }
+
     // AUTHORITY-CHECK OBJECT 'obj' ID 'f1' FIELD val1 [ID 'f2' DUMMY ...]
     if (/^AUTHORITY-CHECK\s+OBJECT\b/i.test(s)) {
       const mObj = s.match(/^AUTHORITY-CHECK\s+OBJECT\s+('[^']*'|\S+)([\s\S]*)$/i);

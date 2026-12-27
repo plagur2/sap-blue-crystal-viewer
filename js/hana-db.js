@@ -619,7 +619,7 @@ export class HanaDB {
    * Live SE11 CDS View (DDLS) Data Preview: parses `select from <base> { fields }` and executes against HanaDB.
    */
   previewCdsView(ddlsSource) {
-    const clean = String(ddlsSource || '').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+    const clean = String(ddlsSource || '').replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*@.*$/gm, '');
     const m = clean.match(/\bselect\s+from\s+([a-zA-Z0-9_]+)(?:\s+as\s+([a-zA-Z0-9_]+))?([\s\S]*?)\{([\s\S]*?)\}/i);
     if (!m) throw new Error('Could not parse CDS view `select from <table> { ... }` definition.');
     const baseTable = m[1].toUpperCase();
