@@ -44,6 +44,7 @@ import {
   renderSm37Sp01,
   runBackgroundJob,
 } from './basis-tools.js';
+import { renderFioriPreview } from './rap-fiori.js';
 import {
   renderSe38,
   renderSe37,
@@ -69,7 +70,7 @@ async function ensureRuntimeLoaded() {
   return RUNTIME;
 }
 
-const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SM12', 'SU53', 'PFCG', 'SU01', 'ST05', 'SAT', 'SM30', 'SM37', 'SP01', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT', 'ATC', 'CALLGRAPH', 'DIFF']);
+const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SM12', 'SU53', 'PFCG', 'SU01', 'ST05', 'SAT', 'SM30', 'SM37', 'SP01', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT', 'FIORI', 'ATC', 'CALLGRAPH', 'DIFF']);
 const MAX_SESSIONS = 6;
 const RECENT_KEY = 'sap_bc_recent_repos_v1';
 const TOKEN_KEY = 'sap_bc_gh_token_v1';
@@ -120,6 +121,7 @@ function createSession(tcode = 'SE24') {
     gw: { serviceIdx: 0, method: 'GET', uri: '', body: '', lastResponse: null },
     diff: { base: '', head: '', result: null, error: '' },
     sm30: { tableName: '' },
+    fiori: { ddlsName: '', search: '' },
     history: [],
   };
 }
@@ -888,7 +890,7 @@ function renderSe11() {
   if (!d) return `<div class="sap-panel sap-panel-pad muted">No SE11 DDIC objects found in this repository.</div>`;
   s.ddicName = d.name;
 
-  const kinds = [['TABL','Tables'],['STRU','Structures'],['TTYP','Table Types'],['DTEL','Data Elements'],['DOMA','Domains'],['DDLS','CDS Views']];
+  const kinds = [['TABL','Tables'],['STRU','Structures'],['TTYP','Table Types'],['DTEL','Data Elements'],['DOMA','Domains'],['DDLS','CDS Views'],['BDEF','RAP BDEFs']];
   let html = `<div class="stack">
     <div class="sap-panel sap-panel-pad stack">
       <div class="row-between">
@@ -943,7 +945,10 @@ function renderSe11() {
   } else {
     const cdsRes = s.cdsPreview?.[d.name];
     html += `<div class="row-between"><strong>CDS Data Definition: <span class="mono">${esc(d.name)}</span></strong>
-      <button id="btn-cds-preview" data-cds-name="${esc(d.name)}" class="sap-btn-primary">&#9654; Data Preview (F8)</button></div>`;
+      <div class="row">
+        <button id="btn-cds-preview" data-cds-name="${esc(d.name)}" class="sap-btn-primary">&#9654; Data Preview (F8)</button>
+        <button data-open-fiori="${esc(d.name)}" class="sap-btn">Fiori Elements Preview</button>
+      </div></div>`;
     if (cdsRes) {
       if (cdsRes.error) {
         html += `<div class="status-error" style="padding:8px;border-radius:3px">${esc(cdsRes.error)}</div>`;
@@ -1018,6 +1023,7 @@ function renderEasyAccess() {
       <button data-exec-cmd="ST05" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">ST05 / SAT — SQL Trace &amp; Profiler</strong><div class="muted">${(DB.st05Trace || []).length} traced SQL statement(s) &amp; ABAP method hit-list profiler.</div></button>
       <button data-exec-cmd="SM30" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM30 — Table Maintenance</strong><div class="muted">Inline editable customizing table grid backed by local HANA DB.</div></button>
       <button data-exec-cmd="SM37" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM37 / SP01 — Jobs &amp; Spool</strong><div class="muted">Run SE38 background jobs &amp; inspect numbered Spool requests.</div></button>
+      <button data-exec-cmd="FIORI" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">FIORI — RAP / CDS Elements Preview</strong><div class="muted">Live Fiori Elements List Report generated from CDS <code>@UI</code> annotations.</div></button>
       <button data-exec-cmd="SE09" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE09 / SE10 — Transport Organizer</strong><div class="muted">Browse <code>E070</code>/<code>E071</code> requests &amp; run Release BAdI checks live.</div></button>
       <button data-exec-cmd="STMS" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">STMS — Import Queue Simulator</strong><div class="muted">Promote released transports DEV &#8594; QAS with live Import Guard checks.</div></button>
       <button data-exec-cmd="/IWFND/GW_CLIENT" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">/IWFND/GW_CLIENT — OData Tester</strong><div class="muted">Execute live GET EntitySet, $metadata &amp; POST Function Imports against DPC_EXT.</div></button>
@@ -1131,6 +1137,7 @@ function render() {
   else if (s.tcode === 'SE09' || s.tcode === 'SE10') main.innerHTML = renderSe09({ model: MODEL, db: DB, se09State: s.se09 });
   else if (s.tcode === 'STMS') main.innerHTML = renderStms({ model: MODEL, db: DB, stmsState: s.stms });
   else if (s.tcode === 'GW_CLIENT' || s.tcode === '/IWFND/GW_CLIENT') main.innerHTML = renderGwClient({ model: MODEL, gwState: s.gw });
+  else if (s.tcode === 'FIORI') main.innerHTML = renderFioriPreview({ model: MODEL, db: DB, fioriState: s.fiori });
   else if (s.tcode === 'CALLGRAPH') main.innerHTML = renderCallGraphView(MODEL);
   else if (s.tcode === 'DIFF') main.innerHTML = renderDiffView({ repoMeta: REPO_META, diffState: s.diff });
   else if (s.tcode === 'ATC') {
@@ -1505,6 +1512,16 @@ function bindDynamicControls() {
     render();
   };
 
+  const fioriSel = document.getElementById('fiori-ddls-select');
+  if (fioriSel) fioriSel.onchange = e => { s.fiori.ddlsName = e.target.value; render(); };
+  const fioriSearch = document.getElementById('fiori-search');
+  if (fioriSearch) fioriSearch.oninput = e => {
+    s.fiori.search = e.target.value;
+    render();
+    const el = document.getElementById('fiori-search');
+    if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+  };
+
   const btnSt05Clear = document.getElementById('btn-st05-clear');
   if (btnSt05Clear) btnSt05Clear.onclick = () => { DB.st05Trace = []; setStatus('info', 'Cleared ST05 SQL trace.'); render(); };
   const btnSatClear = document.getElementById('btn-sat-clear');
@@ -1875,6 +1892,15 @@ document.addEventListener('click', (e) => {
     });
     setStatus('info', `Selected method ${mname} — Double-click to move to its ABAP code.`);
     renderStatusBar();
+    return;
+  }
+
+  const openFiori = e.target.closest('[data-open-fiori]');
+  if (openFiori) {
+    pushHistory();
+    cur().tcode = 'FIORI';
+    cur().fiori.ddlsName = openFiori.dataset.openFiori;
+    render();
     return;
   }
 

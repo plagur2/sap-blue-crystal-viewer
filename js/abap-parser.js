@@ -477,10 +477,31 @@ export function parseDdicFiles(fileMap) {
       };
     } else if (path.endsWith('.ddls.asddls')) {
       const name = path.split('/').pop().split('.')[0].toUpperCase();
+      const baseM = text.match(/\bselect\s+from\s+([a-zA-Z0-9_]+)/i);
+      const labelM = text.match(/@EndUserText\.label\s*:\s*'([^']+)'/i);
       ddic[name] = {
         name,
         kind: 'DDLS',
-        description: 'CDS Data Definition',
+        description: labelM ? labelM[1] : 'CDS Data Definition',
+        baseTable: baseM ? baseM[1].toUpperCase() : '',
+        ddl: text,
+        fields: [],
+        file: path,
+      };
+    } else if (path.endsWith('.bdef.asbdef')) {
+      const name = path.split('/').pop().split('.')[0].toUpperCase();
+      const ptM = text.match(/\bpersistent\s+table\s+([a-zA-Z0-9_]+)/i);
+      const pt = ptM ? ptM[1].toUpperCase() : '';
+      if (ddic[name]?.kind === 'DDLS') {
+        ddic[name].persistentTable = pt;
+        ddic[name].bdefDdl = text;
+      }
+      const key = ddic[name]?.kind === 'DDLS' ? `${name} (BDEF)` : name;
+      ddic[key] = {
+        name: key,
+        kind: 'BDEF',
+        description: `RAP Behavior Definition${pt ? ` (${pt})` : ''}`,
+        persistentTable: pt,
         ddl: text,
         fields: [],
         file: path,
