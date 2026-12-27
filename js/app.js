@@ -47,6 +47,8 @@ import {
   renderSlg1,
   renderSm59,
   renderSm12,
+  renderSu53,
+  renderPfcgSu01,
   prettyPrintAbap,
   checkAbapSyntax,
   generateAbapPattern,
@@ -61,7 +63,7 @@ async function ensureRuntimeLoaded() {
   return RUNTIME;
 }
 
-const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SM12', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT', 'ATC', 'CALLGRAPH', 'DIFF']);
+const VALID_TCODES = new Set(['SE24', 'SE11', 'SEGW', 'SE16N', 'SE38', 'SE37', 'SE91', 'SE18', 'SE19', 'ST22', 'SLG1', 'SM59', 'SM12', 'SU53', 'PFCG', 'SU01', 'SE09', 'SE10', 'STMS', 'GW_CLIENT', '/IWFND/GW_CLIENT', 'ATC', 'CALLGRAPH', 'DIFF']);
 const MAX_SESSIONS = 6;
 const RECENT_KEY = 'sap_bc_recent_repos_v1';
 const TOKEN_KEY = 'sap_bc_gh_token_v1';
@@ -1005,6 +1007,7 @@ function renderEasyAccess() {
       <button data-exec-cmd="SLG1" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SLG1 — Application Log</strong><div class="muted">${(DB.appLogs || []).length} recorded MESSAGE / BAL log entry(ies).</div></button>
       <button data-exec-cmd="SM59" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM59 — RFC / HTTP Destinations</strong><div class="muted">Inspect &amp; edit mock HTTP destinations for <code>CL_HTTP_CLIENT</code>.</div></button>
       <button data-exec-cmd="SM12" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM12 — Lock Entries</strong><div class="muted">${(DB.locks || []).length} active lock entry(ies) from <code>ENQUEUE_*</code> &amp; Change Mode.</div></button>
+      <button data-exec-cmd="SU53" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SU53 / PFCG — Authorizations</strong><div class="muted">${(DB.su53Log || []).length} failed <code>AUTHORITY-CHECK</code>(s) · edit roles &amp; <code>SY-UNAME</code>.</div></button>
       <button data-exec-cmd="SE09" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE09 / SE10 — Transport Organizer</strong><div class="muted">Browse <code>E070</code>/<code>E071</code> requests &amp; run Release BAdI checks live.</div></button>
       <button data-exec-cmd="STMS" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">STMS — Import Queue Simulator</strong><div class="muted">Promote released transports DEV &#8594; QAS with live Import Guard checks.</div></button>
       <button data-exec-cmd="/IWFND/GW_CLIENT" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">/IWFND/GW_CLIENT — OData Tester</strong><div class="muted">Execute live GET EntitySet, $metadata &amp; POST Function Imports against DPC_EXT.</div></button>
@@ -1110,6 +1113,8 @@ function render() {
   else if (s.tcode === 'SLG1') main.innerHTML = renderSlg1({ db: DB });
   else if (s.tcode === 'SM59') main.innerHTML = renderSm59({ db: DB });
   else if (s.tcode === 'SM12') main.innerHTML = renderSm12({ db: DB });
+  else if (s.tcode === 'SU53') main.innerHTML = renderSu53({ db: DB });
+  else if (s.tcode === 'PFCG' || s.tcode === 'SU01') main.innerHTML = renderPfcgSu01({ db: DB });
   else if (s.tcode === 'SE09' || s.tcode === 'SE10') main.innerHTML = renderSe09({ model: MODEL, db: DB, se09State: s.se09 });
   else if (s.tcode === 'STMS') main.innerHTML = renderStms({ model: MODEL, db: DB, stmsState: s.stms });
   else if (s.tcode === 'GW_CLIENT' || s.tcode === '/IWFND/GW_CLIENT') main.innerHTML = renderGwClient({ model: MODEL, gwState: s.gw });
@@ -1489,6 +1494,35 @@ function bindDynamicControls() {
 
   const btnSm12Clear = document.getElementById('btn-sm12-clear');
   if (btnSm12Clear) btnSm12Clear.onclick = () => { DB.locks = []; setStatus('info', 'Deleted all SM12 lock entries.'); render(); };
+  const btnSu53Clear = document.getElementById('btn-su53-clear');
+  if (btnSu53Clear) btnSu53Clear.onclick = () => { DB.su53Log = []; setStatus('info', 'Cleared SU53 authorization log.'); render(); };
+  const su01Form = document.getElementById('su01-user-form');
+  if (su01Form) su01Form.onsubmit = e => {
+    e.preventDefault();
+    DB.system.uname = (document.getElementById('inp-sy-uname')?.value || 'DEVUSER').trim().toUpperCase();
+    DB.system.mandt = (document.getElementById('inp-sy-mandt')?.value || '100').trim();
+    DB.system.sysid = (document.getElementById('inp-sy-sysid')?.value || 'DEV').trim().toUpperCase();
+    if (!DB.authProfile) DB.authProfile = { sapAll: true, objects: {} };
+    DB.authProfile.sapAll = Boolean(document.getElementById('chk-sap-all')?.checked);
+    DB.persist();
+    setStatus('success', `Saved user context: ${DB.system.uname} (${DB.system.sysid}/${DB.system.mandt}), SAP_ALL=${DB.authProfile.sapAll ? 'ON' : 'OFF'}.`);
+    render();
+  };
+  const btnPfcgAdd = document.getElementById('btn-pfcg-add');
+  if (btnPfcgAdd) btnPfcgAdd.onclick = () => {
+    const obj = (prompt('Authorization Object (e.g. S_TRANSPRT):', 'S_TRANSPRT') || '').trim().toUpperCase();
+    const spec = (prompt('Field values (e.g. ACTVT=01,02,03;TTYPE=*):', 'ACTVT=01,02,03') || '').trim().toUpperCase();
+    if (!obj) return;
+    if (!DB.authProfile) DB.authProfile = { sapAll: true, objects: {} };
+    const fields = {};
+    for (const part of spec.split(';')) {
+      const [k, v] = part.split('=');
+      if (k && v) fields[k.trim()] = v.split(',').map(x => x.trim()).filter(Boolean);
+    }
+    DB.authProfile.objects[obj] = fields;
+    setStatus('success', `Added authorization rule for ${obj}.`);
+    render();
+  };
 
   const saveCurrentEdit = (activate = false) => {
     const newCode = document.getElementById('abap-change-textarea')?.value ?? '';
@@ -1785,6 +1819,30 @@ document.addEventListener('click', (e) => {
     });
     setStatus('info', `Selected method ${mname} — Double-click to move to its ABAP code.`);
     renderStatusBar();
+    return;
+  }
+
+  const su53Grant = e.target.closest('[data-su53-grant]');
+  if (su53Grant) {
+    const entry = DB.su53Log?.[Number(su53Grant.dataset.su53Grant)];
+    if (entry) {
+      if (!DB.authProfile) DB.authProfile = { sapAll: false, objects: {} };
+      const curObj = DB.authProfile.objects[entry.object] || {};
+      for (const [k, v] of Object.entries(entry.fields || {})) {
+        if (v === '*DUMMY*') continue;
+        curObj[k] = [...new Set([...(curObj[k] || []), v])];
+      }
+      DB.authProfile.objects[entry.object] = curObj;
+      setStatus('success', `Granted ${entry.object} in PFCG.`);
+      render();
+    }
+    return;
+  }
+  const pfcgDel = e.target.closest('[data-pfcg-del]');
+  if (pfcgDel) {
+    if (DB.authProfile?.objects) delete DB.authProfile.objects[pfcgDel.dataset.pfcgDel];
+    setStatus('info', `Removed ${pfcgDel.dataset.pfcgDel} from PFCG.`);
+    render();
     return;
   }
 
