@@ -125,18 +125,18 @@
         </datalist>
       </form>
       <span class="sap800-sep"></span>
-      <button id="btn-back" class="sap800-iconbtn sap800-green" disabled title="Back (F3)">&#8592;</button>
-      <button id="btn-exit-home" class="sap800-iconbtn sap800-amber" title="Exit to Easy Access (/n)">&#8593;</button>
-      <button id="btn-cancel-sess" class="sap800-iconbtn sap800-red" title="Cancel / Close Session (/i)">&#10005;</button>
+      <button id="btn-back" class="sap800-iconbtn sap800-green" disabled title="Back (F3)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 8H4M7.5 4.5L4 8l3.5 3.5"/></svg></button>
+      <button id="btn-exit-home" class="sap800-iconbtn sap800-amber" title="Exit to SAP Easy Access (Shift+F3 / /n)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 12V4M4.5 7.5L8 4l3.5 3.5"/></svg></button>
+      <button id="btn-cancel-sess" class="sap800-iconbtn sap800-red" title="Cancel / End Session (/i)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>
       <span class="sap800-sep"></span>
-      <button id="btn-edit-mode" class="sap-btn" title="Display &harr; Change (Ctrl+F1)">&#9998; Change</button>
-      <button id="btn-run-f8" class="sap-btn-back" title="Direct Processing / Execute (F8)">&#9654; Execute (F8)</button>
-      <button id="btn-run-aunit" class="sap-btn" title="Run ABAP Unit Tests (Ctrl+Shift+F10)">&#9989; Unit Tests</button>
-      <button id="btn-where-used" class="sap-btn" title="Where-Used List (Ctrl+Shift+F3)">&#128269; Where-Used</button>
-      <button id="btn-global-find" class="sap-btn" title="Repository Search (Ctrl+Shift+F)">&#128196; Find</button>
+      <button id="btn-edit-mode" class="sap-btn" title="Display &harr; Change (Ctrl+F1)"><svg class="sap-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10.8 2.8l2.4 2.4-7.6 7.6H3.2v-2.4z"/></svg> Display / Change</button>
+      <button id="btn-run-f8" class="sap-btn" title="Direct Processing / Execute (F8)"><svg class="sap-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#107e3e" stroke-width="1.4"><circle cx="8" cy="8" r="5.6"/><polygon points="6.8,5.4 11,8 6.8,10.6" fill="#107e3e" stroke="none"/></svg> Execute (F8)</button>
+      <button id="btn-run-aunit" class="sap-btn" title="Run ABAP Unit Tests (Ctrl+Shift+F10)"><svg class="sap-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><polyline points="5 8 7.2 10.2 11 6"/></svg> Unit Tests</button>
+      <button id="btn-where-used" class="sap-btn" title="Where-Used List (Ctrl+Shift+F3)"><svg class="sap-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="6.8" cy="6.8" r="4"/><path d="M10 10l3.2 3.2"/></svg> Where-Used</button>
+      <button id="btn-global-find" class="sap-btn" title="Repository Search (Ctrl+Shift+F)">Find</button>
       <button id="btn-hierarchy" class="sap-btn" title="Type Hierarchy">Hierarchy</button>
-      <button id="btn-se16n" class="sap-btn" title="Local HANA DB / SQL Console (SE16N)">&#128451; SE16N</button>
-      <button id="btn-push-gh" class="sap-btn hidden" title="Review diff and sync modified files to GitHub">&#8679; Sync to GitHub (0)</button>
+      <button id="btn-se16n" class="sap-btn" title="General Table Display (SE16N)"><svg class="sap-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1"/><path d="M2.2 6h11.6M6.5 6v7.2"/></svg> SE16N</button>
+      <button id="btn-push-gh" class="sap-btn hidden" title="Review diff and sync modified files to GitHub">Sync to GitHub (0)</button>
     </div>
   </header>
 
@@ -155,11 +155,18 @@
   <div class="workspace">
     <!-- SE80-Style Object Navigator Sidebar -->
     <aside class="sidebar">
+      <div class="se80-nav-head">Repository Browser (SE80)</div>
+      <select id="se80-scope-select" class="sap-input" style="width:100%;font-size:12px">
+        <option value="ALL">All Repository Objects</option>
+        <option value="CLAS">Classes / Interfaces</option>
+        <option value="PROG">Programs (SE38)</option>
+        <option value="DDIC">Dictionary Objects (SE11)</option>
+      </select>
       <div class="row" style="gap:4px">
-        <input id="sidebar-filter" type="text" class="sap-input" style="flex:1" placeholder="Filter objects..." />
-        <button id="btn-create-obj" class="sap-btn-primary" style="padding:3px 8px" title="Create new SE80 object (Class, Interface, Program, FM, DDIC, Message Class)">+ New</button>
+        <input id="sidebar-filter" type="text" class="sap-input" style="flex:1" placeholder="Object name..." />
+        <button id="btn-create-obj" class="sap-btn" style="padding:3px 7px" title="Create new SE80 object">+ New</button>
       </div>
-      <div id="sidebar-tree" class="stack" style="gap:8px"></div>
+      <div id="sidebar-tree" class="stack" style="gap:4px"></div>
     </aside>
 
     <!-- Right Main Screen + Bottom Where-Used / Search Dock -->

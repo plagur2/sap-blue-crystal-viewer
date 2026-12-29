@@ -361,7 +361,7 @@ export function renderSe24TestRunner({ model, db, runtime, session, runnerState 
 }
 
 /* =====================================================================
-   SE16N — LOCAL HANA DATA BROWSER, SQL CONSOLE & MOCK EXTERNAL STATE
+   SE16N — GENERAL TABLE DISPLAY (CRITERIA GRID, ALV OUTPUT, SQL CONSOLE)
    ===================================================================== */
 export function renderSe16n({ db, session, se16State }) {
   const tables = db.listTables();
@@ -370,58 +370,113 @@ export function renderSe16n({ db, session, se16State }) {
     : (tables.find(t => t.name.startsWith('Z'))?.name || tables[0]?.name || '');
   se16State.tableName = activeTab;
   const tab = db.tables[activeTab];
-  const subTab = se16State.subTab || 'data';
+  const subTab = se16State.subTab || 'criteria';
+  const maxHits = Number(se16State.maxHits || 500);
+  const sapEdit = Boolean(se16State.sapEdit);
+  const cols = tab ? (tab.columns.length ? tab.columns : [...new Set(tab.rows.flatMap(r => Object.keys(r)))]) : [];
+  const criteria = se16State.criteria || {};
+  const hiddenCols = se16State.hiddenCols || new Set();
+
+  // Compute rows matching SE16N_SELFIELDS criteria + quick filter
+  const applyCriteria = (rows) => {
+    const q = (se16State.filter || '').trim().toLowerCase();
+    return rows.map((r, origIdx) => ({ r, origIdx })).filter(({ r }) => {
+      if (q && !Object.values(r).some(v => String(v ?? '').toLowerCase().includes(q))) return false;
+      for (const [col, rng] of Object.entries(criteria)) {
+        const from = String(rng?.from ?? '').trim();
+        const to = String(rng?.to ?? '').trim();
+        if (!from && !to) continue;
+        const val = String(r[col] ?? '');
+        if (from && to) {
+          if (val.toUpperCase() < from.toUpperCase() || val.toUpperCase() > to.toUpperCase()) return false;
+        } else if (from) {
+          if (from.includes('*')) {
+            const rx = new RegExp('^' + from.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$', 'i');
+            if (!rx.test(val)) return false;
+          } else if (val.toUpperCase() !== from.toUpperCase()) {
+            return false;
+          }
+        }
+      }
+      return true;
+    });
+  };
 
   let html = `<div class="stack">
     <div class="sap-panel sap-panel-pad stack">
       <div class="row-between">
-        <div class="row">
-          <span class="muted" style="font-weight:700">SE16N</span>
-          <strong class="mono" style="font-size:15px">Local HANA In-Memory Database</strong>
-          <span class="badge badge-active">&#9679; ${tables.length} Tables · SYSID ${esc(db.system.sysid)}</span>
+        <div class="row" style="gap:10px">
+          <label class="row"><strong>Table:</strong>
+            <select id="se16-table-select" class="sap-input mono" style="min-width:250px;font-weight:700">
+              ${tables.map(t => `<option value="${esc(t.name)}" ${t.name === activeTab ? 'selected' : ''}>${esc(t.name)} — ${esc(t.description || '')}</option>`).join('')}
+            </select>
+          </label>
+          <label class="row"><span class="muted">Max. No. of Hits:</span>
+            <input id="se16-max-hits" type="number" class="sap-input mono" style="width:74px" value="${maxHits}" />
+          </label>
+          <button id="btn-se16-exec" class="sap-btn-primary" title="Execute Selection (F8)">Execute (F8)</button>
+          <button id="btn-se16-count" class="sap-btn" title="Count matching entries">Number of Entries</button>
+          ${sapEdit ? `<span class="badge" style="color:var(--warning);font-weight:700">&amp;SAP_EDIT Active</span>` : ''}
         </div>
         <div class="row">
-          <button id="btn-se16-export" class="sap-btn" title="Export current HANA DB snapshot as JSON">&#8681; Export Snapshot</button>
-          <button id="btn-se16-import" class="sap-btn" title="Import a HANA DB snapshot JSON">&#8679; Import Snapshot</button>
-          <button id="btn-se16-reset" class="sap-btn" title="Restore initial seed from repo's sandbox/hana-seed.json">&#8634; Reset to Repo Seed</button>
+          <button id="btn-se16-export" class="sap-btn" title="Export HANA snapshot JSON">Export JSON</button>
+          <button id="btn-se16-import" class="sap-btn" title="Import HANA snapshot JSON">Import JSON</button>
+          <button id="btn-se16-reset" class="sap-btn" title="Restore repository seed">Reset Seed</button>
         </div>
-      </div>
-      <div class="row">
-        <label class="row"><strong>Table:</strong>
-          <select id="se16-table-select" class="sap-input mono" style="min-width:260px">
-            ${tables.map(t => `<option value="${esc(t.name)}" ${t.name === activeTab ? 'selected' : ''}>${esc(t.name)} (${t.rows.length} rows) — ${esc(t.description || '')}</option>`).join('')}
-          </select>
-        </label>
-        <input id="se16-filter" type="text" class="sap-input mono" style="width:220px" value="${esc(se16State.filter || '')}" placeholder="Filter rows..." />
-        <button id="btn-se16-add-row" class="sap-btn-primary">+ Add Row</button>
       </div>
     </div>
 
     <div class="sap-panel">
       <div class="sap-tabbar">
-        <button data-se16-tab="data" class="sap-tab ${subTab === 'data' ? 'sap-tab-active' : 'sap-tab-idle'}">Table Data: ${esc(activeTab)} (${tab?.rows.length || 0})</button>
-        <button data-se16-tab="sql" class="sap-tab ${subTab === 'sql' ? 'sap-tab-active' : 'sap-tab-idle'}">HANA SQL Console</button>
-        <button data-se16-tab="mock" class="sap-tab ${subTab === 'mock' ? 'sap-tab-active' : 'sap-tab-idle'}">Mock External Services (${db.mockHttp?.pullRequests?.length || 0} PRs / ${db.mockHttp?.repositories?.length || 0} Repos)</button>
+        <button data-se16-tab="criteria" class="sap-tab ${subTab === 'criteria' ? 'sap-tab-active' : 'sap-tab-idle'}">Selection Criteria (${cols.length} Fields)</button>
+        <button data-se16-tab="data" class="sap-tab ${subTab === 'data' ? 'sap-tab-active' : 'sap-tab-idle'}">ALV Grid Output: ${esc(activeTab)} (${tab?.rows.length || 0})</button>
+        <button data-se16-tab="sql" class="sap-tab ${subTab === 'sql' ? 'sap-tab-active' : 'sap-tab-idle'}">HANA / SQLite SQL Console</button>
+        <button data-se16-tab="mock" class="sap-tab ${subTab === 'mock' ? 'sap-tab-active' : 'sap-tab-idle'}">Mock External Services (${db.mockHttp?.pullRequests?.length || 0} PRs)</button>
       </div>
       <div class="sap-panel-pad stack">`;
 
-  if (subTab === 'data' && tab) {
-    const q = (se16State.filter || '').trim().toLowerCase();
-    const filtered = tab.rows.map((r, origIdx) => ({ r, origIdx })).filter(({ r }) =>
-      !q || Object.values(r).some(v => String(v ?? '').toLowerCase().includes(q))
-    );
-    const cols = tab.columns.length ? tab.columns : [...new Set(tab.rows.flatMap(r => Object.keys(r)))];
-    html += `<div class="muted">Primary Key: <strong class="mono">${tab.keys.length ? tab.keys.join(', ') : '(none)'}</strong> · ${filtered.length} of ${tab.rows.length} row(s) shown · Edits persist in localStorage until Reset.</div>`;
+  if (subTab === 'criteria' && tab) {
+    html += `<div class="row-between muted">
+      <span>Enter single values, wildcards (<code>*</code>), or From/To ranges, then press <strong>Execute (F8)</strong>. Type <code>&amp;SAP_EDIT</code> in OK-Code to enable row editing.</span>
+      <span class="mono">Key: <strong>${tab.keys.length ? tab.keys.join(', ') : '(none)'}</strong></span>
+    </div>
+    <div class="table-wrap"><table class="alv"><thead><tr>
+      <th style="width:210px">Field Name</th><th style="width:65px" class="text-center">Output</th><th style="width:210px">From Value</th><th style="width:210px">To Value</th><th>Technical Name / Key</th>
+    </tr></thead><tbody>` +
+      cols.map(c => {
+        const isKey = tab.keys.includes(c);
+        const rng = criteria[c] || {};
+        const checked = !hiddenCols.has(c);
+        return `<tr>
+          <td class="mono"><strong>${esc(c)}</strong></td>
+          <td class="text-center"><input type="checkbox" data-se16-outcol="${esc(c)}" ${checked ? 'checked' : ''} /></td>
+          <td><input type="text" class="sap-input mono" style="width:100%" data-se16-from="${esc(c)}" value="${esc(rng.from || '')}" placeholder="Exact or *wildcard*" /></td>
+          <td><input type="text" class="sap-input mono" style="width:100%" data-se16-to="${esc(c)}" value="${esc(rng.to || '')}" placeholder="Upper range (optional)" /></td>
+          <td class="mono muted">${esc(c)}${isKey ? ' · Primary Key' : ''}</td>
+        </tr>`;
+      }).join('') + `</tbody></table></div>`;
+  } else if (subTab === 'data' && tab) {
+    const allFiltered = applyCriteria(tab.rows);
+    const filtered = maxHits > 0 ? allFiltered.slice(0, maxHits) : allFiltered;
+    const shownCols = cols.filter(c => !hiddenCols.has(c));
+    html += `<div class="row-between">
+      <div class="row">
+        <input id="se16-filter" type="text" class="sap-input mono" style="width:220px" value="${esc(se16State.filter || '')}" placeholder="Quick filter displayed rows..." />
+        <button id="btn-se16-add-row" class="sap-btn">+ Append Row</button>
+        <button data-se16-tab="criteria" class="sap-btn">Change Selection Criteria</button>
+      </div>
+      <span class="muted mono">${filtered.length} of ${allFiltered.length} matching row(s) (${tab.rows.length} total in ${esc(tab.name)})</span>
+    </div>`;
     if (!filtered.length) {
-      html += `<div class="muted text-center" style="padding:18px">No rows in ${esc(tab.name)}.</div>`;
+      html += `<div class="muted text-center" style="padding:18px">No entries found matching selection criteria in ${esc(tab.name)}.</div>`;
     } else {
-      html += `<div class="table-wrap"><table class="alv"><thead><tr><th>Actions</th>${cols.map(c => `<th>${tab.keys.includes(c) ? '&#128273; ' : ''}${esc(c)}</th>`).join('')}</tr></thead><tbody>` +
+      html += `<div class="table-wrap"><table class="alv"><thead><tr>${sapEdit ? '<th style="width:86px">Edit</th>' : ''}${shownCols.map(c => `<th class="mono">${esc(c)}${tab.keys.includes(c) ? ' *' : ''}</th>`).join('')}</tr></thead><tbody>` +
         filtered.map(({ r, origIdx }) => `<tr>
-          <td><div class="row" style="gap:3px;flex-wrap:nowrap">
+          ${sapEdit ? `<td><div class="row" style="gap:3px;flex-wrap:nowrap">
             <button data-se16-edit="${origIdx}" class="sap-btn" style="padding:1px 6px;font-size:11px">Edit</button>
             <button data-se16-del="${origIdx}" class="sap-btn" style="padding:1px 6px;font-size:11px;color:var(--error)">&times;</button>
-          </div></td>
-          ${cols.map(c => {
+          </div></td>` : ''}
+          ${shownCols.map(c => {
             const v = String(r[c] ?? '');
             return `<td class="mono" title="${esc(v)}">${esc(v.length > 90 ? v.slice(0, 90) + '…' : v)}</td>`;
           }).join('')}

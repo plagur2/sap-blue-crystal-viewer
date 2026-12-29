@@ -145,6 +145,6 @@ const se16Html = renderSe16n({
   session: { tcode: 'SE16N' },
   se16State: { tableName: 'ZADO_CR_PR_MAP', subTab: 'data', filter: '' },
 });
-assert(se16Html.includes('Local HANA In-Memory Database') && se16Html.includes('DEVK900103'), 'SE16N HTML render failed');
+assert(se16Html.includes('Max. No. of Hits') && se16Html.includes('DEVK900103'), 'SE16N HTML render failed');
 
 print('ALL VERIFICATION SUITES PASSED (PARSER + NAVIGATION + LOCAL HANA DB + REAL ABAP RUNTIME + SE24 F8 + SE16N)!');
