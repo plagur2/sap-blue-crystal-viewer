@@ -1,9 +1,11 @@
+import Cocoa
 import Foundation
 import SwiftUI
 
 final class SapAppState: ObservableObject {
     @Published var model = SapRepositoryModel()
     @Published var tcode: SapTCode = .se24
+    @Published var isDarkMode: Bool = (NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
     @Published var okCodeInput: String = ""
     @Published var statusText: String = "Initializing SAP Logon 800 Native..."
     @Published var statusIsError: Bool = false
