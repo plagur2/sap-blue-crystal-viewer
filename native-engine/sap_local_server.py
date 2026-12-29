@@ -205,7 +205,15 @@ def main():
                 rel = 'index.html' if req_path in ('', '/') else req_path.lstrip('/')
                 target = (ui_dir / rel).resolve()
                 if str(target).startswith(str(ui_dir)) and target.is_file():
-                    ctype = mimetypes.guess_type(str(target))[0] or ('application/javascript' if target.suffix == '.js' else 'application/octet-stream')
+                    ext_map = {
+                        '.html': 'text/html; charset=utf-8',
+                        '.js': 'text/javascript; charset=utf-8',
+                        '.mjs': 'text/javascript; charset=utf-8',
+                        '.css': 'text/css; charset=utf-8',
+                        '.json': 'application/json; charset=utf-8',
+                        '.svg': 'image/svg+xml',
+                    }
+                    ctype = ext_map.get(target.suffix.lower()) or mimetypes.guess_type(str(target))[0] or 'application/octet-stream'
                     data = target.read_bytes()
                     self.send_response(200)
                     self.send_header('Content-Type', ctype)

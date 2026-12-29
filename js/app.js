@@ -2740,10 +2740,43 @@ async function connectRepository({ owner, repo, branch, token = '', initialNav =
 
 // Boot
 const initCfg = getInitialRepoConfig();
-connectRepository({
-  owner: initCfg.owner,
-  repo: initCfg.repo,
-  branch: initCfg.branch,
-  token: initCfg.token,
-  initialNav: initCfg,
-});
+if (initCfg.tcode && VALID_TCODES.has(initCfg.tcode)) {
+  cur().tcode = initCfg.tcode;
+}
+render(); // Render UI immediately (never leave blank screen while connecting!)
+
+(async () => {
+  // If served from local native engine (SAP Logon 800 macOS app or localhost:8000), auto-connect to local SQLite engine!
+  if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
+    NATIVE_CLIENT = new NativeEngineClient(location.origin);
+    const info = await NATIVE_CLIENT.checkHealth();
+    if (info) {
+      try {
+        const files = await NATIVE_CLIENT.loadRepoFiles();
+        if (Object.keys(files).length) {
+          ORIGINAL_FILES = { ...files };
+          DIRTY_FILES = {};
+          MODEL = buildModelFromFileMap(files);
+          DB = new HanaDB({ model: MODEL, seed: MODEL.sandboxSeed, storageKey: `local_${info.sysid || 'DEV'}` });
+          RUNTIME = null;
+          REPO_META = { owner: 'local', repo: info.sysid || 'DEV', branch: 'filesystem', commitSha: 'native', fileCount: Object.keys(files).length };
+          document.getElementById('repo-badge').textContent = `LOCAL:${info.sysid || 'DEV'} (SQLite ${info.sqliteVersion})`;
+          app.sessions.forEach(initSessionDefaults);
+          setStatus('success', `Connected to local Native Engine (${info.engine}, SQLite ${info.sqliteVersion}) — ${Object.keys(files).length} file(s) loaded.`);
+          render();
+          return;
+        }
+      } catch {}
+      setStatus('success', `Local Native Engine ready (${info.engine}, SQLite ${info.sqliteVersion}). Click Log On (DEV) or Connect GitHub Repo.`);
+      render();
+      return;
+    }
+  }
+  await connectRepository({
+    owner: initCfg.owner,
+    repo: initCfg.repo,
+    branch: initCfg.branch,
+    token: initCfg.token,
+    initialNav: initCfg,
+  });
+})();
