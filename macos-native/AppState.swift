@@ -21,7 +21,13 @@ final class SapAppState: ObservableObject {
     @Published var se24EditMode: Bool = false
     @Published var se24Tab: String = "Methods"
     @Published var se24ActiveMethod: String? = nil
+    @Published var se24SelectedMethod: String = ""
+    @Published var se24MethodSubView: String = "list" // list | params | exceptions
+    @Published var se24ShowSignature: Bool = true
     @Published var se24EditorText: String = ""
+    @Published var whereUsedSymbol: String = ""
+    @Published var whereUsedHits: [WhereUsedHit] = []
+    @Published var showWhereUsedPanel: Bool = false
     @Published var se24TestMode: Bool = false
     @Published var se24TestMethod: String = ""
     @Published var se24TestInputs: [String: String] = [:]
@@ -302,6 +308,8 @@ final class SapAppState: ObservableObject {
         se24EditMode = edit
         se24InObject = true
         se24ActiveMethod = nil
+        se24MethodSubView = "list"
+        se24SelectedMethod = obj.methods.first?.name ?? ""
         se24TestMode = false
         se24EditorText = obj.fullSource
         setStatus("\(edit ? "Change" : "Display") \(obj.kind) \(obj.name).")
@@ -334,6 +342,108 @@ final class SapAppState: ObservableObject {
         } else {
             setStatus("Saved changes to \(obj.name) in workspace (ready for F8).")
         }
+    }
+
+    func runWhereUsed(symbol: String) {
+        let sym = symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !sym.isEmpty else { return }
+        var hits: [WhereUsedHit] = []
+        for obj in model.oo.values.sorted(by: { $0.name < $1.name }) {
+            for m in obj.methods {
+                let lines = m.code.components(separatedBy: .newlines)
+                for (i, ln) in lines.enumerated() {
+                    if ln.uppercased().contains(sym) {
+                        hits.append(WhereUsedHit(className: obj.name, methodName: m.name, line: i + 1, snippet: ln.trimmingCharacters(in: .whitespaces)))
+                    }
+                }
+            }
+        }
+        whereUsedSymbol = sym
+        whereUsedHits = hits
+        showWhereUsedPanel = true
+        setStatus("Where-Used List for \(sym): \(hits.count) hit(s) found.")
+    }
+
+    func prettyPrintSe24Editor() {
+        let kw = NativeAbapEditor.keywords
+        let decBefore = ["ENDIF", "ELSEIF", "ELSE", "ENDLOOP", "ENDCASE", "WHEN", "ENDDO", "ENDWHILE", "ENDTRY", "CATCH", "CLEANUP", "ENDMETHOD", "ENDCLASS", "ENDINTERFACE"]
+        let incAfter = ["IF", "ELSEIF", "ELSE", "LOOP", "CASE", "WHEN", "DO", "WHILE", "TRY", "CATCH", "CLEANUP", "METHOD"]
+        var indent = 0
+        var out: [String] = []
+        for raw in se24EditorText.components(separatedBy: .newlines) {
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty { out.append(""); continue }
+            let first = t.components(separatedBy: CharacterSet(charactersIn: " .(")).first?.uppercased() ?? ""
+            if decBefore.contains(first) { indent = max(0, indent - 1) }
+            if t.hasPrefix("*") || t.hasPrefix("\"") {
+                out.append(String(repeating: "  ", count: indent) + t)
+            } else {
+                // Uppercase ABAP keywords outside quotes
+                let formatted = t.components(separatedBy: " ").map { tok -> String in
+                    let bare = tok.trimmingCharacters(in: CharacterSet(charactersIn: ".,()")).uppercased()
+                    if !tok.hasPrefix("'") && !tok.hasPrefix("|") && kw.contains(bare) { return tok.uppercased() }
+                    return tok
+                }.joined(separator: " ")
+                out.append(String(repeating: "  ", count: indent) + formatted)
+            }
+            if incAfter.contains(first) { indent += 1 }
+        }
+        se24EditorText = out.joined(separator: "\n")
+        setStatus("Pretty Printer applied (keywords uppercased & indentation normalized).")
+    }
+
+    func checkSe24Syntax() -> Bool {
+        let pairs: [String: String] = ["IF": "ENDIF", "LOOP": "ENDLOOP", "CASE": "ENDCASE", "TRY": "ENDTRY", "DO": "ENDDO", "WHILE": "ENDWHILE", "METHOD": "ENDMETHOD"]
+        let closers = Set(pairs.values)
+        var stack: [(String, String, Int)] = []
+        for (i, raw) in se24EditorText.components(separatedBy: .newlines).enumerated() {
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty || t.hasPrefix("*") || t.hasPrefix("\"") { continue }
+            let first = t.components(separatedBy: CharacterSet(charactersIn: " .:(")).first?.uppercased() ?? ""
+            if let exp = pairs[first] {
+                stack.append((first, exp, i + 1))
+            } else if closers.contains(first) {
+                guard let top = stack.popLast(), top.1 == first else {
+                    setStatus("Syntax error at line \(i + 1): unexpected \(first).", error: true)
+                    return false
+                }
+            }
+        }
+        if let unclosed = stack.last {
+            setStatus("Syntax error at line \(unclosed.2): unclosed \(unclosed.0) (missing \(unclosed.1)).", error: true)
+            return false
+        }
+        setStatus("Syntax Check (Ctrl+F2): No syntax errors found.")
+        return true
+    }
+
+    func addStubMethodToActiveClass(name: String, level: String, visibility: String) {
+        let key = se24InputName.uppercased()
+        let mname = name.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !mname.isEmpty, var obj = model.oo[key] else { return }
+        if obj.methods.contains(where: { $0.name == mname }) {
+            setStatus("Method \(mname) already exists in \(obj.name).", error: true)
+            return
+        }
+        let stub = "  METHOD \(mname.lowercased()).\n    \" TODO: implement \(mname.lowercased())\n  ENDMETHOD."
+        let newM = AbapMethod(name: mname, level: level, visibility: visibility, description: "New method", parameters: [], exceptions: [], code: stub)
+        obj.methods.append(newM)
+        if let r = obj.fullSource.range(of: #"(?im)^\s*ENDCLASS\s*\."#, options: [.regularExpression, .backwards]) {
+            obj.fullSource.insert(contentsOf: "\n\(stub)\n", at: r.lowerBound)
+        }
+        model.oo[key] = obj
+        se24SelectedMethod = mname
+        setStatus("Added method \(mname) to \(obj.name).")
+    }
+
+    func deleteSelectedMethodFromActiveClass() {
+        let key = se24InputName.uppercased()
+        let mname = se24SelectedMethod
+        guard !mname.isEmpty, var obj = model.oo[key] else { return }
+        obj.methods.removeAll { $0.name == mname }
+        model.oo[key] = obj
+        se24SelectedMethod = obj.methods.first?.name ?? ""
+        setStatus("Removed method \(mname) from \(obj.name) (in workspace).")
     }
 
     func runSe24MethodF8() {
