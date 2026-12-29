@@ -1,11 +1,51 @@
 import Cocoa
 import SwiftUI
 
+final class SapAbapTextView: NSTextView {
+    var onDoubleClickSymbol: ((String, String) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 && (!isEditable || event.modifierFlags.contains(.command)) {
+            let pt = convert(event.locationInWindow, from: nil)
+            let idx = characterIndexForInsertion(at: pt)
+            let ns = string as NSString
+            if idx < ns.length {
+                let isIdent: (unichar) -> Bool = { c in
+                    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 47 || c == 126
+                }
+                var start = idx
+                var end = idx
+                while start > 0 && isIdent(ns.character(at: start - 1)) { start -= 1 }
+                while end < ns.length && isIdent(ns.character(at: end)) { end += 1 }
+                if end > start {
+                    let sym = ns.substring(with: NSRange(location: start, length: end - start))
+                    // Check for preceding `CLASS=>` or `var->` qualifier
+                    var qual = ""
+                    if start >= 2 {
+                        let sep = ns.substring(with: NSRange(location: start - 2, length: 2))
+                        if sep == "=>" || sep == "->" {
+                            var qStart = start - 2
+                            while qStart > 0 && isIdent(ns.character(at: qStart - 1)) { qStart -= 1 }
+                            if qStart < start - 2 {
+                                qual = ns.substring(with: NSRange(location: qStart, length: (start - 2) - qStart))
+                            }
+                        }
+                    }
+                    onDoubleClickSymbol?(sym, qual)
+                    return
+                }
+            }
+        }
+        super.mouseDown(with: event)
+    }
+}
+
 /// Native macOS NSTextView with live SAP Blue Crystal (Light & Dark) ABAP syntax highlighting.
 struct NativeAbapEditor: NSViewRepresentable {
     @Binding var text: String
     var isEditable: Bool
     var isDarkMode: Bool = false
+    var onDoubleClickSymbol: ((String, String) -> Void)? = nil
 
     static let keywords: Set<String> = [
         "CLASS","ENDCLASS","INTERFACE","ENDINTERFACE","DEFINITION","IMPLEMENTATION","PUBLIC","PROTECTED","PRIVATE",
@@ -31,7 +71,8 @@ struct NativeAbapEditor: NSViewRepresentable {
         scroll.autohidesScrollers = true
         scroll.borderType = .bezelBorder
 
-        let tv = NSTextView()
+        let tv = SapAbapTextView()
+        tv.onDoubleClickSymbol = onDoubleClickSymbol
         tv.isEditable = isEditable
         tv.isSelectable = true
         tv.isRichText = false
@@ -53,7 +94,8 @@ struct NativeAbapEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
-        guard let tv = nsView.documentView as? NSTextView else { return }
+        guard let tv = nsView.documentView as? SapAbapTextView else { return }
+        tv.onDoubleClickSymbol = onDoubleClickSymbol
         context.coordinator.parent = self
         let needsThemeRefresh = context.coordinator.lastDarkMode != isDarkMode
         context.coordinator.lastDarkMode = isDarkMode

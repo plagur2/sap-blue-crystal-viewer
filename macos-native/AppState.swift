@@ -344,6 +344,92 @@ final class SapAppState: ObservableObject {
         }
     }
 
+    /// Authentic SAP Forward Navigation: Double-click any method, class, interface, table, or DDIC type to jump to its definition.
+    func navigateToDefinition(symbol rawSym: String, qualifier rawQual: String = "") {
+        let sym = rawSym.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let qual = rawQual.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !sym.isEmpty else { return }
+
+        // 1. Qualified call: `CLASS=>METHOD` or `CLASS=>ATTR`
+        if !qual.isEmpty, let targetObj = model.oo[qual] {
+            if let m = targetObj.methods.first(where: { $0.name == sym || $0.name.hasSuffix("~" + sym) }) {
+                pushHistory()
+                tcode = .se24; se24InputName = targetObj.name; se24InObject = true; se24TestMode = false
+                se24SelectedMethod = m.name
+                openSe24Method(m)
+                setStatus("Navigated to \(targetObj.name)=>\(m.name).")
+                return
+            }
+            if targetObj.attributes.contains(where: { $0.name == sym }) {
+                pushHistory()
+                tcode = .se24; se24InputName = targetObj.name; se24InObject = true; se24ActiveMethod = nil; se24Tab = "Attributes"
+                setStatus("Navigated to attribute \(targetObj.name)=>\(sym).")
+                return
+            }
+        }
+
+        // 2. Own method or attribute on currently open SE24 class (e.g. `me->helper( )` or bare `helper( )`)
+        if tcode == .se24, let curObj = model.oo[se24InputName.uppercased()] {
+            if let m = curObj.methods.first(where: { $0.name == sym || $0.name.hasSuffix("~" + sym) }) {
+                se24SelectedMethod = m.name
+                openSe24Method(m)
+                setStatus("Navigated to \(curObj.name)=>\(m.name).")
+                return
+            }
+            if curObj.attributes.contains(where: { $0.name == sym }) {
+                pushHistory()
+                se24ActiveMethod = nil; se24Tab = "Attributes"
+                setStatus("Navigated to attribute \(curObj.name)=>\(sym).")
+                return
+            }
+        }
+
+        // 3. Global OO object (Class / Interface / Program)
+        if let ooObj = model.oo[sym] {
+            pushHistory()
+            if ooObj.kind == "PROG" {
+                tcode = .se38; se38InputName = ooObj.name; se38EditorText = ooObj.fullSource; se38InObject = true
+            } else {
+                tcode = .se24; se24InputName = ooObj.name; se24InObject = true; se24ActiveMethod = nil; se24TestMode = false
+                se24Tab = ooObj.methods.isEmpty ? "Attributes" : "Methods"
+                se24SelectedMethod = ooObj.methods.first?.name ?? ""
+                se24EditorText = ooObj.fullSource
+            }
+            setStatus("Opened \(ooObj.kind) \(ooObj.name).")
+            return
+        }
+
+        // 4. SE11 DDIC Object (Table, Structure, Data Element, Domain, Table Type, CDS View)
+        if let dd = model.ddic[sym] {
+            pushHistory()
+            tcode = .se11; se11InputName = dd.name; se11InObject = true
+            setStatus("Opened SE11 \(dd.kind) \(dd.name).")
+            return
+        }
+
+        // 5. Method on any class in repository (e.g. `lo_client->get_pull_request( )`)
+        for obj in model.oo.values.sorted(by: { $0.name < $1.name }) {
+            if let m = obj.methods.first(where: { $0.name == sym || $0.name.hasSuffix("~" + sym) }) {
+                pushHistory()
+                tcode = .se24; se24InputName = obj.name; se24InObject = true; se24TestMode = false
+                se24SelectedMethod = m.name
+                openSe24Method(m)
+                setStatus("Navigated to \(obj.name)=>\(m.name).")
+                return
+            }
+        }
+
+        // 6. Local SQLite table (e.g. E070, E071)
+        if db.listTableNames().contains(sym) {
+            pushHistory()
+            tcode = .se16n; se16TableName = sym; se16ShowResults = false
+            setStatus("Opened local SQLite table \(sym) in SE16N.")
+            return
+        }
+
+        setStatus("No repository definition found for \"\(sym)\".")
+    }
+
     func runWhereUsed(symbol: String) {
         let sym = symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard !sym.isEmpty else { return }
