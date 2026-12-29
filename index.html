@@ -1,52 +1,153 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="theme-quartz">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SAP Blue Crystal ABAP Viewer — SE24 / SE11 / SEGW / SE80</title>
+  <title>SAP GUI 8.00 — ABAP Workbench (SE24 / SE80 / SE11 / SE16N)</title>
   <link rel="stylesheet" href="css/blue-crystal.css" />
 </head>
 <body>
 <div class="app-root">
 
-  <!-- SAP GUI Blue Crystal Standard Toolbar & OK-Code Field -->
-  <header class="sap-shell">
-    <div class="row">
-      <form id="tcode-form" class="row" autocomplete="off">
-        <button type="submit" class="tcode-exec" title="Enter (Execute T-Code)">&#10003;</button>
-        <input id="tcode-input" type="text" class="sap-input mono" style="width:148px;font-weight:700"
-          placeholder="/nSE11 or /oSE11" aria-label="SAP Transaction Code (OK-Code)" />
-      </form>
-      <button id="btn-back" class="sap-btn-back" disabled title="Back (F3)">&#8592; Back (F3)</button>
-      <button id="btn-exit-home" class="sap-btn-exit" title="Exit to SAP Easy Access (/n)">&#8593; Exit (/n)</button>
-      <button id="btn-cancel-sess" class="sap-btn-cancel" title="Close Session (/i)">&#10005; /i</button>
-      <button id="btn-where-used" class="sap-btn" title="Where-Used List for current object or selected symbol (Ctrl+Shift+F3)">&#128269; Where-Used</button>
-      <button id="btn-global-find" class="sap-btn" title="Repository Code Scanner (Ctrl+Shift+F)">&#128196; Repo Search</button>
-      <button id="btn-hierarchy" class="sap-btn" title="Class / Interface Type Hierarchy">Type Hierarchy</button>
-      <button id="btn-run-f8" class="sap-btn-back" title="SE24 Test/Execute Method with Local HANA DB (F8)">&#9654; Run (F8)</button>
-      <button id="btn-run-aunit" class="sap-btn" title="Run ABAP Unit Tests (Ctrl+Shift+F10)">&#9989; Unit Tests</button>
-      <button id="btn-edit-mode" class="sap-btn" title="Toggle Display / Change Mode (Ctrl+F1)">&#9998; Change (Ctrl+F1)</button>
-      <button id="btn-push-gh" class="sap-btn hidden" title="Review diff and sync modified files to GitHub">&#8679; Sync to GitHub (0)</button>
-      <button id="btn-se16n" class="sap-btn" title="Open Local HANA Data Browser &amp; SQL Console (SE16N)">&#128451; HANA DB (SE16N)</button>
+  <!-- 1. SAP GUI 8.00 Multi-Tab Window Strip + GitHub Repo Switcher -->
+  <div class="sap800-tabstrip">
+    <div id="session-bar" class="sap800-tabs"></div>
+    <div class="row" style="gap:6px;flex-wrap:nowrap">
+      <select id="github-repo-dropdown" class="sap800-repo-select mono" title="Switch GitHub Repository (all plagur2 repos)">
+        <option value="plagur2/abap-ado-transport-sync@main">plagur2/abap-ado-transport-sync (CTS Default)</option>
+      </select>
+      <span id="repo-badge" class="sap800-conn-pill mono">Connecting...</span>
+      <button id="btn-sync-gh" class="sap800-topbtn" title="Reload live files">&#8635;</button>
+      <button id="btn-connect-modal" class="sap800-topbtn" title="Connect another GitHub repo or enter token">Repo...</button>
+      <button id="btn-sap-logon" class="sap800-topbtn" title="SAP Logon 800 Launchpad &amp; Local Engine">Logon 800</button>
+      <button id="btn-theme" class="sap800-topbtn" title="Cycle SAP GUI 800 Theme (Quartz Light / Quartz Dark / Belize / Blue Crystal)">Theme</button>
     </div>
-    <div class="row">
-      <button id="btn-sap-logon" class="sap-btn" title="Open SAP Logon 800 Launchpad &amp; Native Local Engine (Rust/SQLite)">&#128187; SAP Logon 800</button>
-      <span id="repo-badge" class="badge mono">Not connected</span>
-      <button id="btn-connect-modal" class="sap-btn-primary">Connect GitHub Repo</button>
-      <button id="btn-sync-gh" class="sap-btn" title="Reload live files from GitHub">&#8635; Sync</button>
-      <button id="btn-theme" class="sap-btn" title="Toggle Blue Crystal / Dark">Blue Crystal / Dark</button>
+  </div>
+
+  <!-- 2. SAP GUI 8.00 Classic Menu Bar -->
+  <nav class="sap800-menubar" aria-label="SAP Menu Bar">
+    <div class="sap800-menu">
+      <button class="sap800-menu-trigger">Program</button>
+      <div class="sap800-dropdown">
+        <button data-menu-act="new-obj">Create SE80 Object... <span class="shortcut">+New</span></button>
+        <button data-menu-act="save-inactive">Save Inactive <span class="shortcut">Ctrl+S</span></button>
+        <button data-menu-act="activate">Activate <span class="shortcut">Ctrl+F3</span></button>
+        <button data-menu-act="syntax">Syntax Check <span class="shortcut">Ctrl+F2</span></button>
+        <hr />
+        <button data-menu-act="run-f8">Execute / Test <span class="shortcut">F8</span></button>
+        <button data-menu-act="debug-arm">Switch Debugging On (/h) <span class="shortcut">/h</span></button>
+        <button data-menu-act="run-aunit">Execute ABAP Unit Tests <span class="shortcut">Ctrl+Shift+F10</span></button>
+        <hr />
+        <button data-exec-cmd="/n">Exit to Easy Access <span class="shortcut">/n</span></button>
+      </div>
+    </div>
+    <div class="sap800-menu">
+      <button class="sap800-menu-trigger">Edit</button>
+      <div class="sap800-dropdown">
+        <button data-menu-act="toggle-edit">Display &harr; Change <span class="shortcut">Ctrl+F1</span></button>
+        <button data-menu-act="pretty-print">Pretty Printer <span class="shortcut">Shift+F1</span></button>
+        <button data-menu-act="global-find">Repository Code Scanner <span class="shortcut">Ctrl+Shift+F</span></button>
+        <button data-menu-act="where-used">Where-Used List <span class="shortcut">Ctrl+Shift+F3</span></button>
+      </div>
+    </div>
+    <div class="sap800-menu">
+      <button class="sap800-menu-trigger">Goto</button>
+      <div class="sap800-dropdown">
+        <button data-exec-cmd="/nSE24">Class Builder <span class="shortcut">SE24</span></button>
+        <button data-exec-cmd="/nSE38">ABAP Editor / Reports <span class="shortcut">SE38</span></button>
+        <button data-exec-cmd="/nSE37">Function Builder <span class="shortcut">SE37</span></button>
+        <button data-exec-cmd="/nSE11">ABAP Dictionary <span class="shortcut">SE11</span></button>
+        <button data-exec-cmd="/nSE16N">Data Browser &amp; HANA SQL <span class="shortcut">SE16N</span></button>
+        <button data-exec-cmd="/nSE91">Message Maintenance <span class="shortcut">SE91</span></button>
+        <button data-exec-cmd="/nSE18">BAdI Builder <span class="shortcut">SE18</span></button>
+        <hr />
+        <button data-exec-cmd="/nSE09">Transport Organizer <span class="shortcut">SE09</span></button>
+        <button data-exec-cmd="/nSTMS">Transport Management <span class="shortcut">STMS</span></button>
+        <button data-exec-cmd="/nSEGW">Gateway Service Builder <span class="shortcut">SEGW</span></button>
+        <button data-exec-cmd="/n/IWFND/GW_CLIENT">SAP Gateway Client <span class="shortcut">GW_CLIENT</span></button>
+        <button data-exec-cmd="/nFIORI">Fiori Elements Preview <span class="shortcut">FIORI</span></button>
+      </div>
+    </div>
+    <div class="sap800-menu">
+      <button class="sap800-menu-trigger">Utilities</button>
+      <div class="sap800-dropdown">
+        <button data-exec-cmd="/nATC">ABAP Test Cockpit (ATC) <span class="shortcut">ATC</span></button>
+        <button data-exec-cmd="/nCALLGRAPH">Call &amp; Dependency Graph <span class="shortcut">CALLGRAPH</span></button>
+        <button data-exec-cmd="/nDIFF">Branch / PR Diff <span class="shortcut">DIFF</span></button>
+        <hr />
+        <button data-exec-cmd="/nST05">SQL Performance Trace <span class="shortcut">ST05</span></button>
+        <button data-exec-cmd="/nSAT">ABAP Runtime Analysis <span class="shortcut">SAT</span></button>
+        <button data-exec-cmd="/nST22">ABAP Short Dumps <span class="shortcut">ST22</span></button>
+        <button data-exec-cmd="/nSLG1">Application Log <span class="shortcut">SLG1</span></button>
+      </div>
+    </div>
+    <div class="sap800-menu">
+      <button class="sap800-menu-trigger">System</button>
+      <div class="sap800-dropdown">
+        <button data-exec-cmd="/o">Create Session <span class="shortcut">/o</span></button>
+        <button data-exec-cmd="/i">End Session <span class="shortcut">/i</span></button>
+        <button data-exec-cmd="/nLOGON">SAP Logon 800 Launchpad <span class="shortcut">LOGON</span></button>
+        <hr />
+        <button data-exec-cmd="/nSU01">User Context / Roles <span class="shortcut">SU01/PFCG</span></button>
+        <button data-exec-cmd="/nSU53">Authorization Check Log <span class="shortcut">SU53</span></button>
+        <button data-exec-cmd="/nSM12">Lock Entries <span class="shortcut">SM12</span></button>
+        <button data-exec-cmd="/nSM30">Table Maintenance <span class="shortcut">SM30</span></button>
+        <button data-exec-cmd="/nSM37">Background Jobs <span class="shortcut">SM37</span></button>
+        <button data-exec-cmd="/nSP01">Spool Requests <span class="shortcut">SP01</span></button>
+        <button data-exec-cmd="/nSM59">RFC Destinations <span class="shortcut">SM59</span></button>
+      </div>
+    </div>
+    <div class="sap800-menu">
+      <button class="sap800-menu-trigger">Help</button>
+      <div class="sap800-dropdown">
+        <button data-menu-act="about">SAP GUI 8.00 Shortcuts &amp; Info <span class="shortcut">F1</span></button>
+      </div>
+    </div>
+  </nav>
+
+  <!-- 3. SAP GUI 8.00 Standard Function Bar (OK-Code + Classic Icons) -->
+  <header class="sap-shell sap800-stdbar">
+    <div class="row" style="gap:4px">
+      <form id="tcode-form" class="sap800-okcode" autocomplete="off">
+        <button type="submit" class="tcode-exec" title="Enter (Execute T-Code)">&#10003;</button>
+        <input id="tcode-input" type="text" list="tcode-datalist" class="sap-input mono sap800-ok-input"
+          placeholder="/nSE24" aria-label="SAP Transaction Code (OK-Code)" />
+        <datalist id="tcode-datalist">
+          <option value="/nSE24"></option><option value="/nSE38"></option><option value="/nSE37"></option>
+          <option value="/nSE11"></option><option value="/nSE16N"></option><option value="/nSE09"></option>
+          <option value="/nSTMS"></option><option value="/nSEGW"></option><option value="/n/IWFND/GW_CLIENT"></option>
+          <option value="/nSE91"></option><option value="/nSE18"></option><option value="/nST22"></option>
+          <option value="/nSLG1"></option><option value="/nSM59"></option><option value="/nSM12"></option>
+          <option value="/nSU53"></option><option value="/nPFCG"></option><option value="/nST05"></option>
+          <option value="/nSAT"></option><option value="/nSM30"></option><option value="/nSM37"></option>
+          <option value="/nSP01"></option><option value="/nFIORI"></option><option value="/nATC"></option>
+          <option value="/nCALLGRAPH"></option><option value="/nLOGON"></option><option value="/h"></option>
+        </datalist>
+      </form>
+      <span class="sap800-sep"></span>
+      <button id="btn-back" class="sap800-iconbtn sap800-green" disabled title="Back (F3)">&#8592;</button>
+      <button id="btn-exit-home" class="sap800-iconbtn sap800-amber" title="Exit to Easy Access (/n)">&#8593;</button>
+      <button id="btn-cancel-sess" class="sap800-iconbtn sap800-red" title="Cancel / Close Session (/i)">&#10005;</button>
+      <span class="sap800-sep"></span>
+      <button id="btn-edit-mode" class="sap-btn" title="Display &harr; Change (Ctrl+F1)">&#9998; Change</button>
+      <button id="btn-run-f8" class="sap-btn-back" title="Direct Processing / Execute (F8)">&#9654; Execute (F8)</button>
+      <button id="btn-run-aunit" class="sap-btn" title="Run ABAP Unit Tests (Ctrl+Shift+F10)">&#9989; Unit Tests</button>
+      <button id="btn-where-used" class="sap-btn" title="Where-Used List (Ctrl+Shift+F3)">&#128269; Where-Used</button>
+      <button id="btn-global-find" class="sap-btn" title="Repository Search (Ctrl+Shift+F)">&#128196; Find</button>
+      <button id="btn-hierarchy" class="sap-btn" title="Type Hierarchy">Hierarchy</button>
+      <button id="btn-se16n" class="sap-btn" title="Local HANA DB / SQL Console (SE16N)">&#128451; SE16N</button>
+      <button id="btn-push-gh" class="sap-btn hidden" title="Review diff and sync modified files to GitHub">&#8679; Sync to GitHub (0)</button>
     </div>
   </header>
 
-  <!-- SAP GUI Multi-Session Bar (/o sessions) -->
-  <div id="session-bar" class="sap-toolbar"></div>
-
-  <!-- Breadcrumb & Quick Jump -->
-  <div class="sap-breadcrumb-bar">
-    <div id="breadcrumbs" class="row"></div>
+  <!-- 4. SAP GUI 8.00 Screen Title Bar & Quick Jump -->
+  <div class="sap800-titlebar">
+    <div class="row" style="gap:10px">
+      <strong id="sap-screen-title" class="sap800-title-text">SAP Easy Access</strong>
+      <div id="breadcrumbs" class="row muted" style="font-size:11.5px"></div>
+    </div>
     <div class="row">
-      <span class="muted" style="font-size:11px">Double-click usage &#8594; Go to Definition · Double-click definition &#8594; Where-Used</span>
-      <select id="quick-jump" class="sap-input mono"></select>
+      <select id="quick-jump" class="sap-input mono" title="Quick jump to any repository object"></select>
     </div>
   </div>
 

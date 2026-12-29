@@ -75,3 +75,27 @@ export async function loadGitHubRepo({ owner, repo, branch = 'main', token = '',
     },
   };
 }
+
+
+/**
+ * Fetches all GitHub repositories for a user (or authenticated account when token is provided)
+ * to populate the SAP GUI 800 repository dropdown switcher.
+ */
+export async function fetchUserGitHubRepos({ username = 'plagur2', token = '' } = {}) {
+  const headers = { Accept: 'application/vnd.github+json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const url = token
+    ? 'https://api.github.com/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator'
+    : `https://api.github.com/users/${encodeURIComponent(username)}/repos?per_page=100&sort=updated`;
+  const res = await fetch(url, { headers, cache: 'no-store' });
+  if (!res.ok) throw new Error(`GitHub repos fetch failed (HTTP ${res.status})`);
+  const data = await res.json();
+  return (Array.isArray(data) ? data : []).map(r => ({
+    fullName: r.full_name,
+    owner: r.owner?.login || username,
+    repo: r.name,
+    defaultBranch: r.default_branch || 'main',
+    description: r.description || '',
+    isPrivate: Boolean(r.private),
+  }));
+}
