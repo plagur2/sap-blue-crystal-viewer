@@ -7,8 +7,8 @@ even before installing Rust/Cargo.
 Usage:
   python3 native-engine/sap_local_server.py --repo /path/to/abap-repo --port 8000
 """
-import argparse, json, mimetypes, os, pathlib, re, sqlite3, time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import argparse, json, mimetypes, os, pathlib, re, sqlite3, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 SUPPORTED_EXT = ('.abap', '.xml', '.asdbtab', '.asstruc', '.asddls', '.asbdef', 'hana-seed.json')
@@ -253,8 +253,20 @@ def main():
             except Exception as exc:
                 self._send(400, {'ok': False, 'error': str(exc)})
 
-    print(f'SAP Logon 800 Native SQLite {engine.sqlite_version()} Engine listening on http://127.0.0.1:{args.port} (repo={repo_dir})')
-    HTTPServer(('127.0.0.1', args.port), Handler).serve_forever()
+    class ReusableThreadingHTTPServer(ThreadingHTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    try:
+        httpd = ReusableThreadingHTTPServer(('127.0.0.1', args.port), Handler)
+    except OSError:
+        # Port busy -> automatically bind an available ephemeral port
+        httpd = ReusableThreadingHTTPServer(('127.0.0.1', 0), Handler)
+
+    actual_port = httpd.server_address[1]
+    print(f'READY http://127.0.0.1:{actual_port}', flush=True)
+    print(f'SAP Logon 800 Native SQLite {engine.sqlite_version()} Engine listening on http://127.0.0.1:{actual_port} (repo={repo_dir})', flush=True)
+    httpd.serve_forever()
 
 if __name__ == '__main__':
     main()
