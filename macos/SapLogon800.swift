@@ -102,7 +102,7 @@ class SapLogonDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         let task = URLSession.shared.dataTask(with: healthUrl) { _, resp, _ in
             if let http = resp as? HTTPURLResponse, http.statusCode == 200 {
                 DispatchQueue.main.async {
-                    if let uiUrl = URL(string: "http://127.0.0.1:\(self.serverPort)/?tcode=LOGON") {
+                    if let uiUrl = URL(string: "http://127.0.0.1:\(self.serverPort)/") {
                         self.webView.load(URLRequest(url: uiUrl))
                     }
                 }

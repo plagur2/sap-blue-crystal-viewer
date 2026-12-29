@@ -2,7 +2,7 @@
  * SAP Blue Crystal ABAP Viewer — Main Application Controller
  * Connects live to any compatible ABAP/ADT/abapGit GitHub repository.
  */
-import { loadGitHubRepo } from './github-loader.js';
+import { loadGitHubRepo, fetchUserGitHubRepos } from './github-loader.js';
 import { buildModelFromFileMap } from './abap-parser.js';
 import { buildStarterTemplateFileMap } from './template-scaffold.js';
 import { generateNewSe80Object, addMethodToClassSource } from './object-creator.js';
@@ -83,7 +83,10 @@ let INACTIVE_FILES = new Set();
 let DB = new HanaDB();
 let RUNTIME = null;
 let NATIVE_CLIENT = new NativeEngineClient('http://127.0.0.1:8000');
-let LOGON_STATE = { systems: DEFAULT_SYSTEMS, selectedId: 'DEV', theme: 'blue-crystal' };
+let LOGON_STATE = { systems: DEFAULT_SYSTEMS, selectedId: 'DEV', theme: 'quartz' };
+let USER_GITHUB_REPOS = [
+  { fullName: 'plagur2/abap-ado-transport-sync', owner: 'plagur2', repo: 'abap-ado-transport-sync', defaultBranch: 'main', description: 'CTS Transport Sync (Default)' },
+];
 let REPO_META = { owner: 'plagur2', repo: 'abap-ado-transport-sync', branch: 'main', commitSha: '', fileCount: 0 };
 
 function createSession(tcode = 'SE24') {
@@ -507,23 +510,23 @@ function typeLink(t) {
 
 function renderSessionBar() {
   document.getElementById('session-bar').innerHTML =
-    `<div class="row">` +
     app.sessions.map((sess, idx) => {
       const act = idx === app.activeIdx;
-      const lbl = sess.tcode === 'SESSION_MANAGER' ? 'Easy Access'
-                : sess.tcode === 'SE24' ? `SE24: ${sess.objectName || '—'}${sess.viewMode === 'runner' ? ' (F8)' : (sess.activeMethod ? '=>' + sess.activeMethod : '')}`
-                : sess.tcode === 'SE11' ? `SE11: ${sess.ddicName || '—'}`
-                : sess.tcode === 'SE16N' ? `SE16N: ${sess.se16?.tableName || 'HANA DB'}`
-                : sess.tcode === 'SE38' ? `SE38: ${sess.se38?.progName || 'Programs'}`
-                : sess.tcode === 'SE37' ? `SE37: ${sess.se37?.fmName || 'FMs'}`
-                : sess.tcode === 'SEGW' ? `SEGW: ${MODEL.segw[sess.segwIdx]?.project || 'Services'}`
+      const lbl = sess.tcode === 'SESSION_MANAGER' ? 'SAP Easy Access'
+                : sess.tcode === 'LOGON' ? 'SAP Logon 800'
+                : sess.tcode === 'SE24' ? `SE24 ${sess.objectName || ''}${sess.viewMode === 'runner' ? ' (F8)' : (sess.activeMethod ? '=>' + sess.activeMethod : '')}`
+                : sess.tcode === 'SE11' ? `SE11 ${sess.ddicName || ''}`
+                : sess.tcode === 'SE16N' ? `SE16N ${sess.se16?.tableName || 'HANA'}`
+                : sess.tcode === 'SE38' ? `SE38 ${sess.se38?.progName || ''}`
+                : sess.tcode === 'SE37' ? `SE37 ${sess.se37?.fmName || ''}`
+                : sess.tcode === 'SEGW' ? `SEGW ${MODEL.segw[sess.segwIdx]?.project || ''}`
                 : sess.tcode;
-      return `<div class="row" style="gap:0">
-        <button data-switch-sess="${idx}" class="${act ? 'sap-btn-primary' : 'sap-btn'} mono" style="padding:2px 8px;font-size:11px">[${idx + 1}] ${esc(lbl)}</button>
-        ${app.sessions.length > 1 ? `<button data-close-sess="${idx}" class="sap-btn" style="padding:2px 5px;font-size:11px;margin-left:-1px" title="Close Session (/i)">&times;</button>` : ''}
+      return `<div class="sap800-wintab ${act ? 'active' : ''}" data-switch-sess="${idx}">
+        <span class="mono">${esc(lbl.trim())}</span>
+        ${app.sessions.length > 1 ? `<button data-close-sess="${idx}" class="sap800-wintab-close" title="Close Session (/i)">&times;</button>` : ''}
       </div>`;
     }).join('') +
-    `</div><span class="muted mono" style="font-size:11px">Cmd: <strong>/nSE24</strong> · <strong>/nSE38</strong> · <strong>/nSE37</strong> · <strong>/nSE11</strong> · <strong>/nSE16N</strong> · <strong>/nSE91</strong> · <strong>/nST22</strong> · <strong>/nSLG1</strong></span>`;
+    `<button data-exec-cmd="/o" class="sap800-addtab" title="Create New SAP GUI Session (/o)">+</button>`;
 }
 
 function renderSidebar() {
@@ -584,8 +587,48 @@ function renderQuickJump() {
     `<optgroup label="SE11 Dictionary">${Object.keys(MODEL.ddic).sort().map(n => `<option value="${n}" ${s.tcode === 'SE11' && s.ddicName === n ? 'selected' : ''}>${n} (${MODEL.ddic[n].kind})</option>`).join('')}</optgroup>`;
 }
 
+function computeSapScreenTitle(s) {
+  const mode = s.editMode ? 'Change' : 'Display';
+  if (s.tcode === 'SESSION_MANAGER') return 'SAP Easy Access';
+  if (s.tcode === 'LOGON') return 'SAP Logon 800 — System Launchpad';
+  if (s.tcode === 'SE24') {
+    if (s.viewMode === 'debugger') return 'ABAP Debugger — Desktop 3';
+    if (s.viewMode === 'runner') return `Test Class ${s.objectName || ''} — Execution Environment`;
+    const kindLbl = MODEL.oo[s.objectName]?.kind === 'INTF' ? 'Interface' : (MODEL.oo[s.objectName]?.kind === 'PROG' ? 'Program' : 'Class');
+    return `Class Builder: ${mode} ${kindLbl} ${s.objectName || ''}${s.activeMethod ? ` (${s.activeMethod})` : ''}`;
+  }
+  if (s.tcode === 'SE11') return `ABAP Dictionary: ${mode} ${MODEL.ddic[s.ddicName]?.kind || 'Object'} ${s.ddicName || ''}`;
+  if (s.tcode === 'SE16N') return `General Table Display: ${s.se16?.tableName || 'Local HANA DB'}`;
+  if (s.tcode === 'SE38') return `ABAP Editor: ${s.se38?.progName || 'Initial Screen'}`;
+  if (s.tcode === 'SE37') return `Function Builder: ${s.se37?.fmName || 'Initial Screen'}`;
+  if (s.tcode === 'SE09' || s.tcode === 'SE10') return 'Transport Organizer';
+  if (s.tcode === 'STMS') return 'Transport Management System — Import Queue';
+  if (s.tcode === 'SEGW') return `SAP Gateway Service Builder: ${MODEL.segw[s.segwIdx]?.project || ''}`;
+  if (s.tcode === 'GW_CLIENT' || s.tcode === '/IWFND/GW_CLIENT') return 'SAP Gateway Client (/IWFND/GW_CLIENT)';
+  if (s.tcode === 'SE91') return `Message Maintenance: ${s.se91?.className || ''}`;
+  if (s.tcode === 'SE18' || s.tcode === 'SE19') return `BAdI Builder (${s.tcode})`;
+  if (s.tcode === 'ST22') return 'ABAP Runtime Errors (ST22)';
+  if (s.tcode === 'SLG1') return 'Analyze Application Log (SLG1)';
+  if (s.tcode === 'SM59') return 'Configuration of RFC Connections (SM59)';
+  if (s.tcode === 'SM12') return 'Select Lock Entries (SM12)';
+  if (s.tcode === 'SU53') return 'Evaluate Authorization Check (SU53)';
+  if (s.tcode === 'PFCG' || s.tcode === 'SU01') return 'Role & User Maintenance (PFCG / SU01)';
+  if (s.tcode === 'ST05') return 'Performance Trace (ST05)';
+  if (s.tcode === 'SAT') return 'ABAP Runtime Analysis (SAT)';
+  if (s.tcode === 'SM30') return 'Maintain Table Views (SM30)';
+  if (s.tcode === 'SM37') return 'Simple Job Selection (SM37)';
+  if (s.tcode === 'SP01') return 'Output Controller: Spool Requests (SP01)';
+  if (s.tcode === 'FIORI') return 'SAP Fiori Elements Preview (RAP / CDS)';
+  if (s.tcode === 'ATC') return 'ABAP Test Cockpit — Findings';
+  if (s.tcode === 'CALLGRAPH') return 'ABAP Call & Dependency Hierarchy';
+  if (s.tcode === 'DIFF') return 'Version Management — Branch Comparison';
+  return s.tcode;
+}
+
 function renderBreadcrumbs() {
   const s = cur();
+  const titleEl = document.getElementById('sap-screen-title');
+  if (titleEl) titleEl.textContent = computeSapScreenTitle(s);
   const parts = [`<strong class="mono">${s.tcode}</strong>`];
   if (s.tcode === 'SE24' && s.objectName) {
     parts.push(`<button class="link-btn mono" data-open-oo="${s.objectName}">${s.objectName}</button>`);
@@ -615,10 +658,15 @@ function renderStatusBar() {
   const icon = app.status.type === 'error' ? '&#10006; ' : (app.status.type === 'success' ? '&#10004; ' : '&#9432; ');
   bar.className = `sap-status status-${app.status.type}`;
   document.getElementById('status-msg').innerHTML = icon + esc(app.status.text);
+  const sys = DB.system || { sysid: 'DEV', mandt: '100', uname: 'DEVELOPER' };
+  const engineLbl = NATIVE_CLIENT?.connected ? `SQLite ${NATIVE_CLIENT.info?.sqliteVersion || '3'}` : 'Web HANA';
   document.getElementById('status-meta').innerHTML =
-    `<span>T-Code: <strong>${s.tcode}</strong></span>` +
-    `<span>Session: <strong>${app.activeIdx + 1}/${app.sessions.length}</strong></span>` +
-    `<span>${esc(REPO_META.owner)}/${esc(REPO_META.repo)}@${esc(REPO_META.branch)}</span>`;
+    `<span class="sap800-statcell"><strong>${esc(sys.sysid)}</strong> (${esc(sys.mandt)})</span>` +
+    `<span class="sap800-statcell">${esc(sys.uname)}</span>` +
+    `<span class="sap800-statcell"><strong>${esc(s.tcode)}</strong></span>` +
+    `<span class="sap800-statcell">${esc(engineLbl)}</span>` +
+    `<span class="sap800-statcell">INS</span>` +
+    `<span class="sap800-statcell">${esc(REPO_META.owner)}/${esc(REPO_META.repo)}@${esc(REPO_META.branch)}</span>`;
 }
 
 function renderDock() {
@@ -1947,6 +1995,40 @@ async function executeCurrentRunnerMethod(useExistingInputs = false) {
    GLOBAL EVENT LISTENERS (SINGLE-CLICK, DOUBLE-CLICK, SHORTCUTS)
    ===================================================================== */
 document.addEventListener('click', (e) => {
+  // SAP GUI 8.00 Menu Bar dropdown open/close & menu actions
+  const menuTrig = e.target.closest('.sap800-menu-trigger');
+  if (menuTrig) {
+    const parent = menuTrig.closest('.sap800-menu');
+    const wasOpen = parent.classList.contains('open');
+    document.querySelectorAll('.sap800-menu.open').forEach(m => m.classList.remove('open'));
+    if (!wasOpen) parent.classList.add('open');
+    return;
+  }
+  const menuAct = e.target.closest('[data-menu-act]');
+  if (menuAct) {
+    document.querySelectorAll('.sap800-menu.open').forEach(m => m.classList.remove('open'));
+    const act = menuAct.dataset.menuAct;
+    if (act === 'new-obj') document.getElementById('btn-create-obj')?.click();
+    else if (act === 'save-inactive') document.getElementById('btn-save-edit')?.click();
+    else if (act === 'activate') document.getElementById('btn-activate-obj')?.click();
+    else if (act === 'syntax') document.getElementById('btn-syntax-check')?.click();
+    else if (act === 'run-f8') document.getElementById('btn-run-f8')?.click();
+    else if (act === 'debug-arm') executeCommand('/h');
+    else if (act === 'run-aunit') runAbapUnitTestsAction();
+    else if (act === 'toggle-edit') document.getElementById('btn-edit-mode')?.click();
+    else if (act === 'pretty-print') document.getElementById('btn-pretty-print')?.click();
+    else if (act === 'global-find') document.getElementById('btn-global-find')?.click();
+    else if (act === 'where-used') triggerToolbarWhereUsed();
+    else if (act === 'about') {
+      setStatus('info', 'SAP GUI 8.00 Workbench — Shortcuts: Ctrl+F1 Change · Ctrl+F2 Check · Ctrl+F3 Activate · F8 Run · F2 Info · Ctrl+Space Complete · /h Debug.');
+      renderStatusBar();
+    }
+    return;
+  }
+  if (!e.target.closest('.sap800-menu')) {
+    document.querySelectorAll('.sap800-menu.open').forEach(m => m.classList.remove('open'));
+  }
+
   // Single click on token inside ABAP editor -> highlight occurrences IN-PLACE (keeps DOM alive for dblclick!)
   const tokEl = e.target.closest('[data-tok]');
   if (tokEl) {
@@ -2159,8 +2241,8 @@ document.addEventListener('click', (e) => {
   }
 
   const ex = e.target.closest('[data-exec-cmd]'); if (ex) { executeCommand(ex.dataset.execCmd); return; }
+  const cl = e.target.closest('[data-close-sess]'); if (cl) { e.stopPropagation(); app.sessions.splice(Number(cl.dataset.closeSess), 1); app.activeIdx = Math.min(app.activeIdx, app.sessions.length - 1); render(); return; }
   const sw = e.target.closest('[data-switch-sess]'); if (sw) { app.activeIdx = Number(sw.dataset.switchSess); render(); return; }
-  const cl = e.target.closest('[data-close-sess]'); if (cl) { app.sessions.splice(Number(cl.dataset.closeSess), 1); app.activeIdx = Math.min(app.activeIdx, app.sessions.length - 1); render(); return; }
   const tt = e.target.closest('[data-toggle-tree]'); if (tt) { const n = tt.dataset.toggleTree; if (cur().expandedTree.has(n)) cur().expandedTree.delete(n); else cur().expandedTree.add(n); renderSidebar(); return; }
   const tm = e.target.closest('[data-tree-method]'); if (tm) { const [o, m] = tm.dataset.treeMethod.split('|'); applyNavigationResult({ action: 'goto', targetKind: 'METHOD_LINE', objectName: o, methodName: m, line: 1 }); return; }
   const oo = e.target.closest('[data-open-oo]'); if (oo) { applyNavigationResult({ action: 'goto', targetKind: 'OO_OBJ', objectName: oo.dataset.openOo }); return; }
@@ -2524,9 +2606,79 @@ document.getElementById('sync-form').onsubmit = async e => {
     renderStatusBar();
   }
 };
+function applySapTheme(themeName) {
+  LOGON_STATE.theme = themeName;
+  document.documentElement.classList.remove('dark', 'theme-quartz', 'theme-belize');
+  if (themeName === 'quartz') document.documentElement.classList.add('theme-quartz');
+  else if (themeName === 'quartz-dark') document.documentElement.classList.add('dark');
+  else if (themeName === 'belize') document.documentElement.classList.add('theme-belize');
+}
+
+function renderGitHubRepoDropdown() {
+  const sel = document.getElementById('github-repo-dropdown');
+  if (!sel) return;
+  const curVal = `${REPO_META.owner}/${REPO_META.repo}@${REPO_META.branch}`;
+  const seen = new Set();
+  const opts = [];
+  if (NATIVE_CLIENT?.connected && REPO_META.owner === 'local') {
+    opts.push(`<option value="__local__" selected>LOCAL: ${esc(REPO_META.repo)} (SQLite 3)</option>`);
+  }
+  // Always keep default CTS repo at top
+  const sorted = [...USER_GITHUB_REPOS].sort((a, b) => {
+    if (a.repo === 'abap-ado-transport-sync') return -1;
+    if (b.repo === 'abap-ado-transport-sync') return 1;
+    return a.fullName.localeCompare(b.fullName);
+  });
+  for (const r of sorted) {
+    const val = `${r.owner}/${r.repo}@${r.defaultBranch}`;
+    if (seen.has(val)) continue;
+    seen.add(val);
+    const label = `${r.fullName}${r.repo === 'abap-ado-transport-sync' ? ' ★ (CTS)' : ''}${r.isPrivate ? ' 🔒' : ''}`;
+    opts.push(`<option value="${esc(val)}" ${val === curVal ? 'selected' : ''}>${esc(label)}</option>`);
+  }
+  if (REPO_META.owner && REPO_META.owner !== 'local' && !seen.has(curVal)) {
+    opts.unshift(`<option value="${esc(curVal)}" selected>${esc(curVal)}</option>`);
+  }
+  opts.push(`<option value="__connect__">+ Connect Other Repo / Token...</option>`);
+  sel.innerHTML = opts.join('');
+}
+
+async function refreshGitHubReposDropdown(username = 'plagur2') {
+  try {
+    const token = sessionStorage.getItem(TOKEN_KEY) || '';
+    const repos = await fetchUserGitHubRepos({ username, token });
+    if (repos.length) {
+      USER_GITHUB_REPOS = repos;
+      renderGitHubRepoDropdown();
+    }
+  } catch {
+    renderGitHubRepoDropdown();
+  }
+}
+
 document.getElementById('btn-close-dock').onclick = () => { app.dock.open = false; renderDock(); };
 document.getElementById('btn-sap-logon').onclick = () => executeCommand(cur().tcode === 'SESSION_MANAGER' ? 'LOGON' : '/nLOGON');
-document.getElementById('btn-theme').onclick = () => document.documentElement.classList.toggle('dark');
+document.getElementById('btn-theme').onclick = () => {
+  const order = ['quartz', 'quartz-dark', 'belize', 'blue-crystal'];
+  const next = order[(order.indexOf(LOGON_STATE.theme) + 1) % order.length];
+  applySapTheme(next);
+  setStatus('info', `SAP GUI 8.00 Theme: ${next}`);
+  renderStatusBar();
+};
+document.getElementById('github-repo-dropdown').onchange = async e => {
+  const val = e.target.value;
+  if (val === '__connect__') {
+    openConnectModal();
+    renderGitHubRepoDropdown();
+    return;
+  }
+  if (val === '__local__') return;
+  const [full, br] = val.split('@');
+  const [owner, repo] = full.split('/');
+  if (owner && repo) {
+    await connectRepository({ owner, repo, branch: br || 'main', token: sessionStorage.getItem(TOKEN_KEY) || '' });
+  }
+};
 document.getElementById('sidebar-filter').oninput = e => { cur().sidebarFilter = e.target.value; renderSidebar(); };
 document.getElementById('quick-jump').onchange = e => {
   const u = e.target.value;
@@ -2655,6 +2807,7 @@ document.getElementById('connect-form').onsubmit = async e => {
   if (!owner || !repo) return;
   if (token) sessionStorage.setItem(TOKEN_KEY, token); else sessionStorage.removeItem(TOKEN_KEY);
   connectModal.classList.add('hidden');
+  refreshGitHubReposDropdown(owner);
   await connectRepository({ owner, repo, branch, token });
 };
 document.getElementById('btn-sync-gh').onclick = () => connectRepository({
@@ -2720,6 +2873,7 @@ async function connectRepository({ owner, repo, branch, token = '', initialNav =
     } catch {}
 
     badge.innerHTML = `<span style="color:var(--success)">&#9679;</span> ${esc(owner)}/${esc(repo)}@${esc(branch)} (${esc(meta.commitSha)})`;
+    renderGitHubRepoDropdown();
     app.sessions.forEach(initSessionDefaults);
 
     if (initialNav?.tcode && VALID_TCODES.has(initialNav.tcode)) cur().tcode = initialNav.tcode;
@@ -2743,10 +2897,12 @@ const initCfg = getInitialRepoConfig();
 if (initCfg.tcode && VALID_TCODES.has(initCfg.tcode)) {
   cur().tcode = initCfg.tcode;
 }
+renderGitHubRepoDropdown();
+refreshGitHubReposDropdown(initCfg.owner || 'plagur2');
 render(); // Render UI immediately (never leave blank screen while connecting!)
 
 (async () => {
-  // If served from local native engine (SAP Logon 800 macOS app or localhost:8000), auto-connect to local SQLite engine!
+  // If served from local native engine (SAP Logon 800 macOS app or localhost:8000), auto-connect to local CTS repo + SQLite!
   if (location.hostname === '127.0.0.1' || location.hostname === 'localhost') {
     NATIVE_CLIENT = new NativeEngineClient(location.origin);
     const info = await NATIVE_CLIENT.checkHealth();
@@ -2759,17 +2915,16 @@ render(); // Render UI immediately (never leave blank screen while connecting!)
           MODEL = buildModelFromFileMap(files);
           DB = new HanaDB({ model: MODEL, seed: MODEL.sandboxSeed, storageKey: `local_${info.sysid || 'DEV'}` });
           RUNTIME = null;
-          REPO_META = { owner: 'local', repo: info.sysid || 'DEV', branch: 'filesystem', commitSha: 'native', fileCount: Object.keys(files).length };
+          const repoFolder = (info.repoDir || '').split('/').filter(Boolean).pop() || 'abap-ado-transport-sync';
+          REPO_META = { owner: 'local', repo: repoFolder, branch: 'filesystem', commitSha: 'native', fileCount: Object.keys(files).length };
           document.getElementById('repo-badge').textContent = `LOCAL:${info.sysid || 'DEV'} (SQLite ${info.sqliteVersion})`;
+          renderGitHubRepoDropdown();
           app.sessions.forEach(initSessionDefaults);
-          setStatus('success', `Connected to local Native Engine (${info.engine}, SQLite ${info.sqliteVersion}) — ${Object.keys(files).length} file(s) loaded.`);
+          setStatus('success', `Connected locally to ${repoFolder} (Native SQLite ${info.sqliteVersion}) — ${Object.keys(files).length} file(s) loaded.`);
           render();
           return;
         }
       } catch {}
-      setStatus('success', `Local Native Engine ready (${info.engine}, SQLite ${info.sqliteVersion}). Click Log On (DEV) or Connect GitHub Repo.`);
-      render();
-      return;
     }
   }
   await connectRepository({

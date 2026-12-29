@@ -434,3 +434,247 @@ html.theme-belize {
 html.theme-belize .sap-shell { color: #ffffff; }
 html.theme-belize .sap-shell .sap-btn,
 html.theme-belize .sap-shell .sap-input { color: #1d2d3e; }
+
+/* =====================================================================
+   Phase 17: Authentic SAP GUI 8.00 Chrome (Quartz Light Default)
+   ===================================================================== */
+html.theme-quartz {
+  --bg-top: #f5f6f7;
+  --bg-bottom: #f5f6f7;
+  --card: #ffffff;
+  --sidebar: #f7f8f9;
+  --border: #d9dfe5;
+  --grid-line: #e5e8ec;
+  --fg: #1d2d3e;
+  --muted: #556b82;
+  --primary: #0070f2;
+  --primary-dark: #0057c2;
+  --primary-fg: #ffffff;
+  --secondary: #ebf5fe;
+  --secondary-fg: #0057c2;
+  --shell-bg: #ffffff;
+  --toolbar-bg: #f5f6f7;
+  --tabbar-bg: #eff1f3;
+  --status-bg: #eff1f3;
+  --th-bg: #f5f6f7;
+  --th-fg: #1d2d3e;
+  --gutter-bg: #f7f8f9;
+  --zebra-bg: #fafbfc;
+}
+html.theme-quartz .sap-shell { color: var(--fg); box-shadow: none; }
+
+/* 1. SAP GUI 8.00 Window Tab Strip */
+.sap800-tabstrip {
+  background: #354a5f;
+  color: #ffffff;
+  padding: 5px 10px 0 10px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 34px;
+  user-select: none;
+}
+html.dark .sap800-tabstrip { background: #121c27; border-bottom: 1px solid var(--border); }
+.sap800-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  overflow-x: auto;
+  flex: 1;
+}
+.sap800-wintab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 5px 5px 0 0;
+  font-size: 11.5px;
+  border: none;
+  cursor: pointer;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.88);
+  white-space: nowrap;
+}
+.sap800-wintab:hover { background: rgba(255, 255, 255, 0.22); }
+.sap800-wintab.active {
+  background: var(--card);
+  color: var(--fg);
+  font-weight: 700;
+}
+.sap800-wintab-close {
+  background: none; border: none; color: inherit; cursor: pointer;
+  padding: 0 2px; font-size: 13px; opacity: 0.7; line-height: 1;
+}
+.sap800-wintab-close:hover { opacity: 1; color: var(--error); }
+.sap800-addtab {
+  background: transparent; color: #fff; border: none; cursor: pointer;
+  font-size: 16px; padding: 3px 8px; border-radius: 4px; margin-bottom: 2px;
+}
+.sap800-addtab:hover { background: rgba(255, 255, 255, 0.18); }
+
+.sap800-repo-select {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 3px;
+  padding: 3px 7px;
+  font-size: 11.5px;
+  max-width: 260px;
+  margin-bottom: 4px;
+}
+.sap800-repo-select option { color: #1d2d3e; background: #ffffff; }
+.sap800-conn-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #e6f2ff;
+  margin-bottom: 4px;
+  white-space: nowrap;
+}
+.sap800-topbtn {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 3px;
+  padding: 3px 8px;
+  font-size: 11px;
+  cursor: pointer;
+  margin-bottom: 4px;
+  white-space: nowrap;
+}
+.sap800-topbtn:hover { background: rgba(255, 255, 255, 0.25); }
+
+/* 2. SAP GUI 8.00 Classic Menu Bar */
+.sap800-menubar {
+  background: var(--card);
+  border-bottom: 1px solid var(--grid-line);
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  user-select: none;
+  z-index: 60;
+}
+.sap800-menu { position: relative; }
+.sap800-menu-trigger {
+  background: transparent;
+  border: none;
+  padding: 5px 10px;
+  cursor: pointer;
+  color: var(--fg);
+  border-radius: 2px;
+}
+.sap800-menu-trigger:hover, .sap800-menu.open .sap800-menu-trigger {
+  background: var(--secondary);
+  color: var(--primary-dark);
+}
+.sap800-dropdown {
+  display: none;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  min-width: 245px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  box-shadow: 0 6px 20px rgba(0, 20, 45, 0.18);
+  padding: 4px 0;
+  z-index: 80;
+}
+.sap800-menu.open .sap800-dropdown { display: block; }
+.sap800-dropdown button {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  background: transparent;
+  border: none;
+  padding: 5px 12px;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  color: var(--fg);
+}
+.sap800-dropdown button:hover { background: var(--primary); color: var(--primary-fg); }
+.sap800-dropdown button:hover .shortcut { color: rgba(255, 255, 255, 0.85); }
+.sap800-dropdown .shortcut { color: var(--muted); font-family: monospace; font-size: 11px; }
+.sap800-dropdown hr { border: none; border-top: 1px solid var(--grid-line); margin: 4px 0; }
+
+/* 3. SAP GUI 8.00 Standard Function Bar */
+.sap800-stdbar {
+  background: var(--toolbar-bg);
+  border-bottom: 1px solid var(--border);
+  padding: 4px 10px;
+}
+.sap800-okcode {
+  display: inline-flex;
+  align-items: center;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+}
+.sap800-ok-input {
+  border: none !important;
+  width: 145px;
+  font-weight: 700;
+  padding: 3px 6px;
+  background: transparent;
+}
+.sap800-sep {
+  display: inline-block;
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  margin: 0 3px;
+}
+.sap800-iconbtn {
+  width: 26px;
+  height: 24px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.sap800-iconbtn:disabled { opacity: 0.4; cursor: default; }
+.sap800-green { color: #107e3e; }
+.sap800-amber { color: #df6e0c; }
+.sap800-red { color: #bb0000; }
+.sap800-iconbtn:not(:disabled):hover { background: var(--secondary); border-color: var(--primary); }
+
+/* 4. SAP GUI 8.00 Screen Title Bar */
+.sap800-titlebar {
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  padding: 6px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sap800-title-text {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+  letter-spacing: -0.01em;
+}
+
+/* 5. SAP GUI 8.00 Segmented Status Bar */
+.sap-status {
+  border-top: 1px solid var(--border);
+  padding: 4px 12px;
+  font-size: 11.5px;
+}
+.sap800-statcell {
+  border-left: 1px solid var(--border);
+  padding-left: 10px;
+}
