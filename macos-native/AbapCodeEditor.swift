@@ -1,10 +1,11 @@
 import Cocoa
 import SwiftUI
 
-/// Native macOS NSTextView with live SAP Blue Crystal ABAP syntax highlighting (zero WebView/JS).
+/// Native macOS NSTextView with live SAP Blue Crystal (Light & Dark) ABAP syntax highlighting.
 struct NativeAbapEditor: NSViewRepresentable {
     @Binding var text: String
     var isEditable: Bool
+    var isDarkMode: Bool = false
 
     static let keywords: Set<String> = [
         "CLASS","ENDCLASS","INTERFACE","ENDINTERFACE","DEFINITION","IMPLEMENTATION","PUBLIC","PROTECTED","PRIVATE",
@@ -40,7 +41,6 @@ struct NativeAbapEditor: NSViewRepresentable {
         tv.isAutomaticTextReplacementEnabled = false
         tv.isAutomaticSpellingCorrectionEnabled = false
         tv.font = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
-        tv.backgroundColor = NSColor.white
         tv.textContainerInset = NSSize(width: 8, height: 8)
         tv.isHorizontallyResizable = true
         tv.textContainer?.widthTracksTextView = false
@@ -48,36 +48,61 @@ struct NativeAbapEditor: NSViewRepresentable {
         tv.delegate = context.coordinator
 
         scroll.documentView = tv
-        applyHighlighting(to: tv, source: text)
+        applyThemeAndHighlighting(to: tv, source: text)
         return scroll
     }
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         guard let tv = nsView.documentView as? NSTextView else { return }
+        context.coordinator.parent = self
+        let needsThemeRefresh = context.coordinator.lastDarkMode != isDarkMode
+        context.coordinator.lastDarkMode = isDarkMode
         tv.isEditable = isEditable
-        tv.backgroundColor = isEditable ? NSColor.white : NSColor(red: 0.975, green: 0.985, blue: 0.996, alpha: 1.0)
-        if tv.string != text {
+        if tv.string != text || needsThemeRefresh {
             let sel = tv.selectedRange()
-            applyHighlighting(to: tv, source: text)
+            applyThemeAndHighlighting(to: tv, source: text)
             let clamped = NSRange(location: min(sel.location, (text as NSString).length), length: 0)
             tv.setSelectedRange(clamped)
         }
     }
 
-    private func applyHighlighting(to tv: NSTextView, source: String) {
+    private func applyThemeAndHighlighting(to tv: NSTextView, source: String) {
+        if isDarkMode {
+            tv.backgroundColor = isEditable
+                ? NSColor(red: 0.085, green: 0.125, blue: 0.175, alpha: 1.0)
+                : NSColor(red: 0.070, green: 0.105, blue: 0.150, alpha: 1.0)
+            tv.insertionPointColor = NSColor.white
+        } else {
+            tv.backgroundColor = isEditable
+                ? NSColor.white
+                : NSColor(red: 0.978, green: 0.988, blue: 0.998, alpha: 1.0)
+            tv.insertionPointColor = NSColor.black
+        }
+
         let storage = tv.textStorage!
         let fullRange = NSRange(location: 0, length: (source as NSString).length)
         let attr = NSMutableAttributedString(string: source)
         let baseFont = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .regular)
         let boldFont = NSFont.monospacedSystemFont(ofSize: 12.5, weight: .bold)
-        let kwColor = NSColor(red: 0.0, green: 0.0, blue: 0.80, alpha: 1.0)
-        let strColor = NSColor(red: 0.0, green: 0.50, blue: 0.0, alpha: 1.0)
-        let cmtColor = NSColor(red: 0.42, green: 0.50, blue: 0.57, alpha: 1.0)
-        let numColor = NSColor(red: 0.64, green: 0.08, blue: 0.08, alpha: 1.0)
 
-        attr.addAttributes([.font: baseFont, .foregroundColor: NSColor(red: 0.11, green: 0.16, blue: 0.22, alpha: 1.0)], range: fullRange)
+        let baseColor = isDarkMode
+            ? NSColor(red: 0.90, green: 0.94, blue: 0.98, alpha: 1.0)
+            : NSColor(red: 0.08, green: 0.13, blue: 0.18, alpha: 1.0)
+        let kwColor = isDarkMode
+            ? NSColor(red: 0.42, green: 0.74, blue: 1.0, alpha: 1.0)
+            : NSColor(red: 0.0, green: 0.0, blue: 0.78, alpha: 1.0)
+        let strColor = isDarkMode
+            ? NSColor(red: 0.45, green: 0.85, blue: 0.52, alpha: 1.0)
+            : NSColor(red: 0.0, green: 0.48, blue: 0.0, alpha: 1.0)
+        let cmtColor = isDarkMode
+            ? NSColor(red: 0.52, green: 0.62, blue: 0.72, alpha: 1.0)
+            : NSColor(red: 0.40, green: 0.49, blue: 0.57, alpha: 1.0)
+        let numColor = isDarkMode
+            ? NSColor(red: 0.95, green: 0.66, blue: 0.36, alpha: 1.0)
+            : NSColor(red: 0.64, green: 0.08, blue: 0.08, alpha: 1.0)
 
-        // Highlight tokens per line
+        attr.addAttributes([.font: baseFont, .foregroundColor: baseColor], range: fullRange)
+
         let ns = source as NSString
         var pos = 0
         let total = ns.length
@@ -92,7 +117,6 @@ struct NativeAbapEditor: NSViewRepresentable {
             if trimmed.hasPrefix("*") || trimmed.hasPrefix("\"") {
                 attr.addAttribute(.foregroundColor, value: cmtColor, range: lineRange)
             } else {
-                // Find inline comment start outside quotes
                 var codeLen = (lineStr as NSString).length
                 var inSq = false, inPipe = false
                 for (idx, ch) in lineStr.enumerated() {
@@ -128,14 +152,18 @@ struct NativeAbapEditor: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: NativeAbapEditor
-        init(_ parent: NativeAbapEditor) { self.parent = parent }
+        var lastDarkMode: Bool
+        init(_ parent: NativeAbapEditor) {
+            self.parent = parent
+            self.lastDarkMode = parent.isDarkMode
+        }
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? NSTextView else { return }
             let newStr = tv.string
             if parent.text != newStr {
                 parent.text = newStr
                 let sel = tv.selectedRange()
-                parent.applyHighlighting(to: tv, source: newStr)
+                parent.applyThemeAndHighlighting(to: tv, source: newStr)
                 tv.setSelectedRange(sel)
             }
         }
