@@ -46,6 +46,7 @@ import {
 } from './basis-tools.js';
 import { renderFioriPreview } from './rap-fiori.js';
 import { DEFAULT_SYSTEMS, NativeEngineClient, renderSapLogon800 } from './sap-logon-800.js';
+import { sapIcon } from './sap-icons.js';
 import {
   renderSe38,
   renderSe37,
@@ -114,11 +115,14 @@ function createSession(tcode = 'SE24') {
     ddicName: '',
     ddicTab: 'Fields',
     ddicHighlightField: '',
+    ddicInitMode: false,
+    ddicRadio: 'TABL',
     segwIdx: 0,
     sidebarFilter: '',
+    se80Scope: 'ALL',
     expandedTree: new Set(),
     runner: { methodName: '', inputs: {}, activeScenarioId: '', lastResult: null, resultTab: 'output' },
-    se16: { tableName: '', subTab: 'data', filter: '', sqlQuery: '', sqlResult: null, sqlError: '' },
+    se16: { tableName: '', subTab: 'criteria', maxHits: 500, sapEdit: true, criteria: {}, hiddenCols: new Set(), filter: '', sqlQuery: '', sqlResult: null, sqlError: '' },
     se38: { progName: '', params: {}, lastResult: null },
     se37: { fmName: '', inputs: {}, lastResult: null },
     se91: { className: '' },
@@ -218,6 +222,13 @@ function executeCommand(rawInput) {
 
   const s = cur();
   const isInsideTx = s.tcode !== 'SESSION_MANAGER';
+
+  if (cmd === '&SAP_EDIT') {
+    s.se16.sapEdit = !s.se16.sapEdit;
+    setStatus('success', s.se16.sapEdit ? 'SAP editing function is activated (&SAP_EDIT).' : 'SAP editing function is deactivated.');
+    render();
+    return;
+  }
 
   if (cmd === '/H') {
     app.debugArmed = !app.debugArmed;
@@ -532,48 +543,55 @@ function renderSessionBar() {
 function renderSidebar() {
   const s = cur();
   const q = s.sidebarFilter.trim().toUpperCase();
+  const scope = s.se80Scope || 'ALL';
   const ooAll = Object.values(MODEL.oo).sort((a, b) => a.name.localeCompare(b.name));
   const folders = [...new Set(ooAll.map(o => o.folder))].sort();
 
   let html = '';
-  for (const folder of folders) {
-    const items = ooAll.filter(o => o.folder === folder && (
-      !q || o.name.includes(q) || (o.description || '').toUpperCase().includes(q) || o.methods.some(m => m.name.includes(q))
-    ));
-    if (!items.length) continue;
-    html += `<div><div class="tree-group-title">Package / ${esc(folder)} (${items.length})</div>`;
-    for (const o of items) {
-      const isAct = s.tcode === 'SE24' && s.objectName === o.name && !s.activeMethod;
-      const isExp = s.expandedTree.has(o.name) || (q && o.methods.some(m => m.name.includes(q)));
-      html += `<div class="row" style="gap:2px;flex-wrap:nowrap">
-        ${o.methods.length ? `<button data-toggle-tree="${o.name}" class="fold-btn" title="Expand methods">${isExp ? '−' : '+'}</button>` : '<span style="width:13px"></span>'}
-        <button data-open-oo="${o.name}" class="tree-item mono ${isAct ? 'active' : ''}">
-          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${o.files?.some(f => f in DIRTY_FILES) ? '<span style="color:var(--warning)" title="Modified locally">&#9679; </span>' : ''}${esc(o.name)}</span>
-          <span style="opacity:0.75;font-size:10px">${o.kind}</span>
-        </button>
-      </div>`;
-      if (isExp && o.methods.length) {
-        const meths = o.methods.filter(m => !q || m.name.includes(q) || o.name.includes(q));
-        html += `<div class="tree-children">` + meths.map(m =>
-          `<button data-tree-method="${o.name}|${esc(m.name)}" class="tree-subitem mono ${s.tcode === 'SE24' && s.objectName === o.name && s.activeMethod === m.name ? 'active' : ''}">${esc(m.name)}</button>`
-        ).join('') + `</div>`;
+  if (scope !== 'DDIC') {
+    for (const folder of folders) {
+      const items = ooAll.filter(o => o.folder === folder &&
+        (scope === 'ALL' || (scope === 'CLAS' && (o.kind === 'CLAS' || o.kind === 'INTF')) || (scope === 'PROG' && o.kind === 'PROG')) && (
+        !q || o.name.includes(q) || (o.description || '').toUpperCase().includes(q) || o.methods.some(m => m.name.includes(q))
+      ));
+      if (!items.length) continue;
+      html += `<div><div class="tree-group-title">${sapIcon('folder')} ${esc(folder)} (${items.length})</div>`;
+      for (const o of items) {
+        const isAct = s.tcode === 'SE24' && s.objectName === o.name && !s.activeMethod;
+        const isExp = s.expandedTree.has(o.name) || (q && o.methods.some(m => m.name.includes(q)));
+        const iconKey = o.kind === 'INTF' ? 'intf' : (o.kind === 'PROG' ? 'prog' : 'clas');
+        html += `<div class="row" style="gap:2px;flex-wrap:nowrap">
+          ${o.methods.length ? `<button data-toggle-tree="${o.name}" class="fold-btn" title="Expand methods">${isExp ? '−' : '+'}</button>` : '<span style="width:13px"></span>'}
+          <button data-open-oo="${o.name}" class="tree-item mono ${isAct ? 'active' : ''}">
+            <span style="display:flex;align-items:center;gap:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sapIcon(iconKey)}${o.files?.some(f => f in DIRTY_FILES) ? '<span style="color:var(--warning)" title="Modified locally">&#9679;</span>' : ''}${esc(o.name)}</span>
+            <span style="opacity:0.65;font-size:10px">${o.kind}</span>
+          </button>
+        </div>`;
+        if (isExp && o.methods.length) {
+          const meths = o.methods.filter(m => !q || m.name.includes(q) || o.name.includes(q));
+          html += `<div class="tree-children">` + meths.map(m =>
+            `<button data-tree-method="${o.name}|${esc(m.name)}" class="tree-subitem mono ${s.tcode === 'SE24' && s.objectName === o.name && s.activeMethod === m.name ? 'active' : ''}">${sapIcon('method')} ${esc(m.name)}</button>`
+          ).join('') + `</div>`;
+        }
       }
+      html += `</div>`;
     }
-    html += `</div>`;
   }
 
-  const ddicAll = Object.values(MODEL.ddic).filter(d => !q || d.name.includes(q) || (d.description || '').toUpperCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
-  if (ddicAll.length) {
-    const shown = q ? ddicAll.slice(0, 20) : [...ddicAll.filter(d => d.kind === 'TABL'), ...ddicAll.filter(d => d.kind === 'STRU').slice(0, 6)];
-    html += `<div><div class="tree-group-title">SE11 Dictionary (${Object.keys(MODEL.ddic).length})</div>`;
-    for (const d of shown) {
-      const isAct = s.tcode === 'SE11' && s.ddicName === d.name;
-      html += `<button data-nav-sym="${d.name}" class="tree-item mono ${isAct ? 'active' : ''}">
-        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.name)}</span>
-        <span style="opacity:0.75;font-size:10px">${d.kind}</span>
-      </button>`;
+  if (scope === 'ALL' || scope === 'DDIC') {
+    const ddicAll = Object.values(MODEL.ddic).filter(d => !q || d.name.includes(q) || (d.description || '').toUpperCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+    if (ddicAll.length) {
+      const shown = (q || scope === 'DDIC') ? ddicAll.slice(0, 40) : [...ddicAll.filter(d => d.kind === 'TABL'), ...ddicAll.filter(d => d.kind === 'STRU').slice(0, 6)];
+      html += `<div><div class="tree-group-title">${sapIcon('table')} Dictionary Objects (${Object.keys(MODEL.ddic).length})</div>`;
+      for (const d of shown) {
+        const isAct = s.tcode === 'SE11' && s.ddicName === d.name;
+        html += `<button data-nav-sym="${d.name}" class="tree-item mono ${isAct ? 'active' : ''}">
+          <span style="display:flex;align-items:center;gap:5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${sapIcon('table')}${esc(d.name)}</span>
+          <span style="opacity:0.65;font-size:10px">${d.kind}</span>
+        </button>`;
+      }
+      html += `</div>`;
     }
-    html += `</div>`;
   }
 
   document.getElementById('sidebar-tree').innerHTML = html || `<div class="muted">No matching repository objects.</div>`;
@@ -937,8 +955,37 @@ function renderSe24() {
 
 function renderSe11() {
   const s = cur();
-  const d = MODEL.ddic[s.ddicName] || Object.values(MODEL.ddic)[0];
-  if (!d) return `<div class="sap-panel sap-panel-pad muted">No SE11 DDIC objects found in this repository.</div>`;
+  const allDdic = Object.values(MODEL.ddic);
+  if (s.ddicInitMode || !allDdic.length) {
+    const radio = s.ddicRadio || 'TABL';
+    const byKind = k => allDdic.filter(x => x.kind === k || (k === 'DATA_TYPE' && (x.kind === 'STRU' || x.kind === 'DTEL' || x.kind === 'TTYP'))).sort((a, b) => a.name.localeCompare(b.name));
+    const curVal = s.ddicName || byKind('TABL')[0]?.name || '';
+    const rows = [
+      ['TABL', 'Database table', byKind('TABL')],
+      ['DDLS', 'View / CDS View', byKind('DDLS')],
+      ['DATA_TYPE', 'Data type (STRU/DTEL/TTYP)', byKind('DATA_TYPE')],
+      ['DOMA', 'Domain', byKind('DOMA')],
+      ['BDEF', 'RAP Behavior Def. (BDEF)', byKind('BDEF')],
+    ];
+    return `<div class="se11-init-box stack">
+      <strong style="font-size:14px">ABAP Dictionary: Initial Screen</strong>
+      <form id="se11-init-form" class="stack" style="gap:4px">
+        ${rows.map(([k, lbl, items]) => `<div class="se11-radio-row">
+          <label><input type="radio" name="se11-radio" value="${k}" ${radio === k ? 'checked' : ''} /> ${esc(lbl)}</label>
+          <input type="text" class="sap-input mono" data-se11-input="${k}" list="se11-dl-${k}" value="${radio === k ? esc(curVal) : ''}" ${radio === k ? '' : 'disabled'} placeholder="${items[0]?.name || ''}" />
+          <datalist id="se11-dl-${k}">${items.map(x => `<option value="${esc(x.name)}">${esc(x.description || '')}</option>`).join('')}</datalist>
+          <span class="muted" style="font-size:11px">${items.length} in repo</span>
+        </div>`).join('')}
+        <div class="row" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--grid-line)">
+          <button type="submit" class="sap-btn-primary">${sapIcon('display')} Display</button>
+          <button type="button" id="btn-se11-init-create" class="sap-btn">Create...</button>
+          <button type="button" id="btn-se11-init-contents" class="sap-btn">${sapIcon('table')} Contents (SE16N)</button>
+        </div>
+      </form>
+    </div>`;
+  }
+
+  const d = MODEL.ddic[s.ddicName] || allDdic[0];
   s.ddicName = d.name;
 
   const kinds = [['TABL','Tables'],['STRU','Structures'],['TTYP','Table Types'],['DTEL','Data Elements'],['DOMA','Domains'],['DDLS','CDS Views'],['BDEF','RAP BDEFs']];
@@ -946,16 +993,17 @@ function renderSe11() {
     <div class="sap-panel sap-panel-pad stack">
       <div class="row-between">
         <div class="row">
-          <span class="muted" style="font-weight:700">SE11 ${d.kind}</span>
-          <strong class="mono" style="font-size:15px">${esc(d.name)}</strong>
-          <span class="badge ${INACTIVE_FILES.has(d.file) ? '' : 'badge-active'}">${INACTIVE_FILES.has(d.file) ? '&#9679; Inactive' : '&#9679; Active'}</span>
+          <span class="muted" style="font-weight:700">${d.kind}</span>
+          <strong class="mono" style="font-size:14px">${esc(d.name)}</strong>
+          <span class="badge ${INACTIVE_FILES.has(d.file) ? '' : 'badge-active'}">${INACTIVE_FILES.has(d.file) ? 'Inactive' : 'Active'}</span>
+          <span class="muted">— ${esc(d.description)}</span>
         </div>
         <div class="row">
-          <button data-ddic-wu="${esc(d.name)}" class="sap-btn">&#128269; Where-Used</button>
-          <span class="mono muted">${esc(d.file)}</span>
+          <button id="btn-se11-initial" class="sap-btn">Initial Screen</button>
+          ${d.kind === 'TABL' ? `<button data-open-se16-table="${esc(d.name)}" class="sap-btn">${sapIcon('table')} Contents (Ctrl+Shift+F10)</button>` : ''}
+          <button data-ddic-wu="${esc(d.name)}" class="sap-btn">${sapIcon('whereUsed')} Where-Used</button>
         </div>
       </div>
-      <div class="muted">${esc(d.description)}</div>
       <div class="row">` +
       kinds.map(([k, lbl]) => {
         const items = Object.values(MODEL.ddic).filter(x => x.kind === k).sort((a, b) => a.name.localeCompare(b.name));
@@ -963,56 +1011,75 @@ function renderSe11() {
         return `<select data-ddic-pick="${k}" class="sap-input mono"><option value="">${lbl} (${items.length})</option>${items.map(x => `<option value="${x.name}" ${x.name === d.name ? 'selected' : ''}>${x.name}</option>`).join('')}</select>`;
       }).join('') + `</div></div>`;
 
-  html += `<div class="sap-panel sap-panel-pad stack">`;
+  html += `<div class="sap-panel">`;
   if (d.kind === 'TABL' || d.kind === 'STRU') {
-    html += `<div class="row">
-      <button data-ddic-tab="Fields" class="${s.ddicTab === 'Fields' ? 'sap-btn-primary' : 'sap-btn'}">Components (${d.fields.length})</button>
-      <button data-ddic-tab="DDL" class="${s.ddicTab === 'DDL' ? 'sap-btn-primary' : 'sap-btn'}">ADT DDL Source</button>
-    </div>`;
-    if (s.ddicTab === 'DDL') {
+    html += `<div class="sap-tabbar">
+      <button data-ddic-tab="Attributes" class="sap-tab ${s.ddicTab === 'Attributes' ? 'sap-tab-active' : 'sap-tab-idle'}">Attributes</button>
+      <button data-ddic-tab="Fields" class="sap-tab ${s.ddicTab === 'Fields' ? 'sap-tab-active' : 'sap-tab-idle'}">Fields (${d.fields.length})</button>
+      <button data-ddic-tab="DDL" class="sap-tab ${s.ddicTab === 'DDL' ? 'sap-tab-active' : 'sap-tab-idle'}">ADT DDL Source</button>
+    </div><div class="sap-panel-pad stack">`;
+    if (s.ddicTab === 'Attributes') {
+      html += `<div class="grid-2">
+        <div class="stack">
+          <div><strong>Short Description:</strong> ${esc(d.description || '—')}</div>
+          <div><strong>Delivery Class:</strong> <span class="mono">${esc(d.deliveryClass || 'A (Application table)')}</span></div>
+          <div><strong>Data Browser/Table View Maint.:</strong> Display/Maintenance Allowed</div>
+        </div>
+        <div class="stack">
+          <div><strong>Source File:</strong> <span class="mono">${esc(d.file)}</span></div>
+          <div><strong>Field Count:</strong> ${d.fields.length} (${d.fields.filter(f => f.key).length} Key fields)</div>
+        </div>
+      </div>`;
+    } else if (s.ddicTab === 'DDL') {
       html += renderAbapEditor({ code: d.ddl || '// DDL unavailable', model: MODEL, title: `${d.name} ADT DDL`, selectedToken: s.selectedToken, jumpLine: s.jumpLine });
     } else {
-      html += `<div class="table-wrap"><table class="alv"><thead><tr><th>Component</th><th>Key</th><th>Component Type</th><th>Data Type</th><th>Length</th></tr></thead><tbody>` +
+      html += `<div class="table-wrap"><table class="alv"><thead><tr><th>Field</th><th class="text-center" style="width:45px">Key</th><th class="text-center" style="width:45px">Init.</th><th>Data Element</th><th>Data Type</th><th class="text-right">Length</th></tr></thead><tbody>` +
         d.fields.map(f => `<tr class="clickable ${s.ddicHighlightField === f.name ? 'row-highlight' : ''}">
           <td class="mono"><strong>${esc(f.name)}</strong></td>
-          <td class="text-center">${f.key ? '&#128273;' : ''}</td>
+          <td class="text-center"><input type="checkbox" disabled ${f.key ? 'checked' : ''} /></td>
+          <td class="text-center"><input type="checkbox" disabled ${f.key ? 'checked' : ''} /></td>
           <td>${f.rollname ? typeLink(f.rollname) : '—'}</td>
           <td class="mono">${esc(f.datatype || (f.comptype === 'E' ? 'DTEL' : f.comptype))}</td>
-          <td class="mono">${f.length || '—'}</td>
+          <td class="mono text-right">${f.length || '—'}</td>
         </tr>`).join('') + `</tbody></table></div>`;
     }
-  } else if (d.kind === 'DTEL') {
-    html += `<div class="grid-2">
-      <div class="stack"><div><strong>Domain:</strong> ${typeLink(d.domain)}</div><div><strong>Description:</strong> ${esc(d.description)}</div></div>
-      <div class="stack"><div><strong>Short:</strong> ${esc(d.shortLabel)}</div><div><strong>Medium:</strong> ${esc(d.mediumLabel)}</div><div><strong>Long:</strong> ${esc(d.longLabel)}</div></div>
-    </div>`;
-  } else if (d.kind === 'DOMA') {
-    html += `<div class="row" style="gap:16px"><span><strong>Type:</strong> <span class="mono">${esc(d.datatype)}</span></span><span><strong>Length:</strong> <span class="mono">${d.length}</span></span><span><strong>Lowercase:</strong> ${d.lowercase ? 'Yes' : 'No'}</span></div>`;
-    if (d.fixedValues?.length) {
-      html += `<table class="alv"><thead><tr><th>Fixed Value</th><th>Description</th></tr></thead><tbody>${d.fixedValues.map(v => `<tr><td class="mono"><strong>${esc(v.value || '(blank)')}</strong></td><td>${esc(v.description)}</td></tr>`).join('')}</tbody></table>`;
-    }
-  } else if (d.kind === 'TTYP') {
-    html += `<div><strong>Line Type:</strong> ${typeLink(d.rowType)} · <strong>Access:</strong> ${esc(d.accessMode)} · <strong>Keys:</strong> <span class="mono">${d.keys?.length ? d.keys.join(', ') : '(Empty Key)'}</span></div>`;
+    html += `</div>`;
   } else {
-    const cdsRes = s.cdsPreview?.[d.name];
-    html += `<div class="row-between"><strong>CDS Data Definition: <span class="mono">${esc(d.name)}</span></strong>
-      <div class="row">
-        <button id="btn-cds-preview" data-cds-name="${esc(d.name)}" class="sap-btn-primary">&#9654; Data Preview (F8)</button>
-        <button data-open-fiori="${esc(d.name)}" class="sap-btn">Fiori Elements Preview</button>
-      </div></div>`;
-    if (cdsRes) {
-      if (cdsRes.error) {
-        html += `<div class="status-error" style="padding:8px;border-radius:3px">${esc(cdsRes.error)}</div>`;
-      } else {
-        html += `<div class="sap-panel sap-panel-pad stack" style="background:var(--gutter-bg)">
-          <div class="row-between"><strong>Live CDS Data Preview</strong><span class="muted mono">${esc(cdsRes.message)}</span></div>
-          <div class="table-wrap"><table class="alv"><thead><tr>${(cdsRes.columns || []).map(c => `<th class="mono">${esc(c)}</th>`).join('')}</tr></thead><tbody>
-            ${(cdsRes.rows || []).map(r => `<tr>${(cdsRes.columns || []).map(c => `<td class="mono">${esc(r[c] ?? '')}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${Math.max(1, (cdsRes.columns || []).length)}" class="muted text-center">0 rows</td></tr>`}
-          </tbody></table></div>
-        </div>`;
+    html += `<div class="sap-panel-pad stack">`;
+    if (d.kind === 'DTEL') {
+      html += `<div class="grid-2">
+        <div class="stack"><div><strong>Domain:</strong> ${typeLink(d.domain)}</div><div><strong>Description:</strong> ${esc(d.description)}</div></div>
+        <div class="stack"><div><strong>Short:</strong> ${esc(d.shortLabel)}</div><div><strong>Medium:</strong> ${esc(d.mediumLabel)}</div><div><strong>Long:</strong> ${esc(d.longLabel)}</div></div>
+      </div>`;
+    } else if (d.kind === 'DOMA') {
+      html += `<div class="row" style="gap:16px"><span><strong>Type:</strong> <span class="mono">${esc(d.datatype)}</span></span><span><strong>Length:</strong> <span class="mono">${d.length}</span></span><span><strong>Lowercase:</strong> ${d.lowercase ? 'Yes' : 'No'}</span></div>`;
+      if (d.fixedValues?.length) {
+        html += `<table class="alv"><thead><tr><th>Fixed Value</th><th>Description</th></tr></thead><tbody>${d.fixedValues.map(v => `<tr><td class="mono"><strong>${esc(v.value || '(blank)')}</strong></td><td>${esc(v.description)}</td></tr>`).join('')}</tbody></table>`;
       }
+    } else if (d.kind === 'TTYP') {
+      html += `<div><strong>Line Type:</strong> ${typeLink(d.rowType)} · <strong>Access:</strong> ${esc(d.accessMode)} · <strong>Keys:</strong> <span class="mono">${d.keys?.length ? d.keys.join(', ') : '(Empty Key)'}</span></div>`;
+    } else {
+      const cdsRes = s.cdsPreview?.[d.name];
+      html += `<div class="row-between"><strong>CDS Data Definition: <span class="mono">${esc(d.name)}</span></strong>
+        <div class="row">
+          <button id="btn-cds-preview" data-cds-name="${esc(d.name)}" class="sap-btn-primary">Data Preview (F8)</button>
+          <button data-open-fiori="${esc(d.name)}" class="sap-btn">Fiori Elements Preview</button>
+        </div></div>`;
+      if (cdsRes) {
+        if (cdsRes.error) {
+          html += `<div class="status-error" style="padding:8px;border-radius:2px">${esc(cdsRes.error)}</div>`;
+        } else {
+          html += `<div class="sap-panel sap-panel-pad stack" style="background:var(--gutter-bg)">
+            <div class="row-between"><strong>Live CDS Data Preview</strong><span class="muted mono">${esc(cdsRes.message)}</span></div>
+            <div class="table-wrap"><table class="alv"><thead><tr>${(cdsRes.columns || []).map(c => `<th class="mono">${esc(c)}</th>`).join('')}</tr></thead><tbody>
+              ${(cdsRes.rows || []).map(r => `<tr>${(cdsRes.columns || []).map(c => `<td class="mono">${esc(r[c] ?? '')}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${Math.max(1, (cdsRes.columns || []).length)}" class="muted text-center">0 rows</td></tr>`}
+            </tbody></table></div>
+          </div>`;
+        }
+      }
+      html += renderAbapEditor({ code: d.ddl || '', model: MODEL, title: `${d.name} CDS Source`, selectedToken: s.selectedToken, jumpLine: s.jumpLine });
     }
-    html += renderAbapEditor({ code: d.ddl || '', model: MODEL, title: `${d.name} CDS Source`, selectedToken: s.selectedToken, jumpLine: s.jumpLine });
+    html += `</div>`;
   }
   return html + `</div></div>`;
 }
@@ -1054,34 +1121,58 @@ function renderSegw() {
 }
 
 function renderEasyAccess() {
-  return `<div class="sap-panel sap-panel-pad stack">
-    <strong style="font-size:15px">SAP Easy Access — Display Workspace</strong>
-    <div class="muted">You are at <code>SESSION_MANAGER</code>. Enter any transaction code directly in the top-left OK-Code box (no <code>/n</code> needed here). Once inside a transaction, prefix with <code>/n&lt;tcode&gt;</code> or <code>/o&lt;tcode&gt;</code>.</div>
-    <div class="grid-2">
-      <button data-exec-cmd="LOGON" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">LOGON — SAP Logon 800 Launchpad</strong><div class="muted">Connect to local Native Rust/SQLite 3 engine (no JS runtime) &amp; switch GUI 800 themes.</div></button>
-      <button data-exec-cmd="SE24" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE24 — Class Builder &amp; F8 Runner</strong><div class="muted">${Object.keys(MODEL.oo).length} OO classes/interfaces with live F8 execution.</div></button>
-      <button data-exec-cmd="SE38" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE38 — ABAP Editor &amp; Reports</strong><div class="muted">Run executable programs with auto-generated Selection Screens.</div></button>
-      <button data-exec-cmd="SE37" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE37 — Function Builder</strong><div class="muted">${Object.keys(MODEL.functionModules || {}).length} repo FM(s) + ${Object.keys(DB.mockFunctionModules || {}).length} mock FM(s) with F8 Single Test.</div></button>
-      <button data-exec-cmd="SE16N" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE16N — Local HANA DB &amp; SQL Console</strong><div class="muted">Browse &amp; edit ${DB.listTables().length} local HANA tables and run SQL queries.</div></button>
-      <button data-exec-cmd="SE11" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE11 — ABAP Dictionary</strong><div class="muted">Inspect ${Object.keys(MODEL.ddic).length} DDIC tables, structures, table types, data elements &amp; domains.</div></button>
-      <button data-exec-cmd="SE91" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE91 — Message Maintenance</strong><div class="muted">${Object.keys(MODEL.msag || {}).length} Message Class(es) wired to <code>MESSAGE e001(zmsg)</code>.</div></button>
-      <button data-exec-cmd="SE18" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE18 / SE19 — BAdI Builder</strong><div class="muted">${(MODEL.enhancements?.badis || []).length} discovered BAdI implementation(s).</div></button>
-      <button data-exec-cmd="SEGW" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SEGW — Gateway Service Builder</strong><div class="muted">Inspect ${MODEL.segw.length} discovered OData service(s) &amp; DPC_EXT code.</div></button>
-      <button data-exec-cmd="ST22" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">ST22 — Short Dumps</strong><div class="muted">${(DB.runtimeDumps || []).length} captured runtime error(s) / exception trace(s).</div></button>
-      <button data-exec-cmd="SLG1" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SLG1 — Application Log</strong><div class="muted">${(DB.appLogs || []).length} recorded MESSAGE / BAL log entry(ies).</div></button>
-      <button data-exec-cmd="SM59" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM59 — RFC / HTTP Destinations</strong><div class="muted">Inspect &amp; edit mock HTTP destinations for <code>CL_HTTP_CLIENT</code>.</div></button>
-      <button data-exec-cmd="SM12" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM12 — Lock Entries</strong><div class="muted">${(DB.locks || []).length} active lock entry(ies) from <code>ENQUEUE_*</code> &amp; Change Mode.</div></button>
-      <button data-exec-cmd="SU53" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SU53 / PFCG — Authorizations</strong><div class="muted">${(DB.su53Log || []).length} failed <code>AUTHORITY-CHECK</code>(s) · edit roles &amp; <code>SY-UNAME</code>.</div></button>
-      <button data-exec-cmd="ST05" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">ST05 / SAT — SQL Trace &amp; Profiler</strong><div class="muted">${(DB.st05Trace || []).length} traced SQL statement(s) &amp; ABAP method hit-list profiler.</div></button>
-      <button data-exec-cmd="SM30" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM30 — Table Maintenance</strong><div class="muted">Inline editable customizing table grid backed by local HANA DB.</div></button>
-      <button data-exec-cmd="SM37" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SM37 / SP01 — Jobs &amp; Spool</strong><div class="muted">Run SE38 background jobs &amp; inspect numbered Spool requests.</div></button>
-      <button data-exec-cmd="FIORI" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">FIORI — RAP / CDS Elements Preview</strong><div class="muted">Live Fiori Elements List Report generated from CDS <code>@UI</code> annotations.</div></button>
-      <button data-exec-cmd="SE09" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">SE09 / SE10 — Transport Organizer</strong><div class="muted">Browse <code>E070</code>/<code>E071</code> requests &amp; run Release BAdI checks live.</div></button>
-      <button data-exec-cmd="STMS" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">STMS — Import Queue Simulator</strong><div class="muted">Promote released transports DEV &#8594; QAS with live Import Guard checks.</div></button>
-      <button data-exec-cmd="/IWFND/GW_CLIENT" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">/IWFND/GW_CLIENT — OData Tester</strong><div class="muted">Execute live GET EntitySet, $metadata &amp; POST Function Imports against DPC_EXT.</div></button>
-      <button data-exec-cmd="ATC" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">ATC — Code Inspector Checks</strong><div class="muted">Scan repository for SELECT in LOOP, SELECT *, FAE guards &amp; empty CATCH blocks.</div></button>
-      <button data-exec-cmd="CALLGRAPH" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">CALLGRAPH — Interactive Dependency SVG</strong><div class="muted">Visual class/interface call &amp; inheritance graph with clickable SE24 navigation.</div></button>
-      <button data-exec-cmd="DIFF" class="sap-btn" style="text-align:left;padding:10px"><strong class="mono" style="color:var(--primary)">DIFF — Branch / PR Comparison</strong><div class="muted">Compare GitHub branches side-by-side (or via <code>?base=...&amp;head=...</code>).</div></button>
+  const leaf = (tcode, label) => `<button class="sap-tree-node" data-exec-cmd="${esc(tcode)}">${sapIcon('tcode')} <span class="mono" style="font-weight:600;min-width:130px">${esc(tcode)}</span> <span>${esc(label)}</span></button>`;
+  return `<div class="sap-menu-tree">
+    <div class="sap-tree-node sap-tree-folder">${sapIcon('star')} Favorites</div>
+    <div class="sap-tree-branch">
+      ${leaf('SE24', `Class Builder (${Object.keys(MODEL.oo).length} Objects)`)}
+      ${leaf('SE11', `ABAP Dictionary (${Object.keys(MODEL.ddic).length} Objects)`)}
+      ${leaf('SE16N', `General Table Display (${DB.listTables().length} Local Tables)`)}
+      ${leaf('SE09', 'Transport Organizer (CTS)')}
+      ${leaf('/IWFND/GW_CLIENT', 'SAP Gateway Client (OData V2)')}
+      ${leaf('LOGON', 'SAP Logon 800 — Local Native Engine')}
+    </div>
+    <div class="sap-tree-node sap-tree-folder" style="margin-top:8px">${sapIcon('folderOpen')} SAP Menu</div>
+    <div class="sap-tree-branch">
+      <div class="sap-tree-node sap-tree-folder">${sapIcon('folderOpen')} Tools</div>
+      <div class="sap-tree-branch">
+        <div class="sap-tree-node sap-tree-folder">${sapIcon('folderOpen')} ABAP Workbench</div>
+        <div class="sap-tree-branch">
+          <div class="sap-tree-node sap-tree-folder">${sapIcon('folderOpen')} Development</div>
+          <div class="sap-tree-branch">
+            ${leaf('SE11', 'ABAP Dictionary')}
+            ${leaf('SE24', 'Class Builder')}
+            ${leaf('SE37', `Function Builder (${Object.keys(MODEL.functionModules || {}).length} Repo / ${Object.keys(DB.mockFunctionModules || {}).length} Mock)`)}
+            ${leaf('SE38', 'ABAP Editor (Programs & Reports)')}
+            ${leaf('SE91', 'Message Maintenance')}
+            ${leaf('SE18', 'BAdI Builder — Definitions')}
+            ${leaf('SEGW', 'SAP Gateway Service Builder')}
+            ${leaf('FIORI', 'Fiori Elements Preview (RAP / CDS)')}
+          </div>
+          <div class="sap-tree-node sap-tree-folder">${sapIcon('folderOpen')} Test &amp; Analysis</div>
+          <div class="sap-tree-branch">
+            ${leaf('ATC', 'ABAP Test Cockpit — Static Checks')}
+            ${leaf('CALLGRAPH', 'Call & Dependency Graph')}
+            ${leaf('DIFF', 'Branch / PR Version Comparison')}
+            ${leaf('ST05', `Performance Trace — SQL (${(DB.st05Trace || []).length})`)}
+            ${leaf('SAT', 'ABAP Runtime Analysis (Profiler)')}
+            ${leaf('ST22', `ABAP Runtime Errors (${(DB.runtimeDumps || []).length})`)}
+            ${leaf('SLG1', `Analyze Application Log (${(DB.appLogs || []).length})`)}
+          </div>
+          <div class="sap-tree-node sap-tree-folder">${sapIcon('folderOpen')} Administration &amp; Transport</div>
+          <div class="sap-tree-branch">
+            ${leaf('SE09', 'Transport Organizer')}
+            ${leaf('STMS', 'Transport Management System')}
+            ${leaf('SM12', `Select Lock Entries (${(DB.locks || []).length})`)}
+            ${leaf('SM30', 'Call View Maintenance')}
+            ${leaf('SM37', 'Simple Job Selection')}
+            ${leaf('SP01', 'Output Controller (Spool)')}
+            ${leaf('SM59', 'RFC / HTTP Connections')}
+            ${leaf('SU01', 'User & Role Context (PFCG / SU01)')}
+            ${leaf('SU53', `Evaluate Authorization Check (${(DB.su53Log || []).length})`)}
+          </div>
+        </div>
+      </div>
     </div>
   </div>`;
 }
@@ -1802,9 +1893,66 @@ function bindDynamicControls() {
     render();
   };
 
-  // SE16N HANA Data Browser & SQL Console controls
+  // SE11 Initial Screen bindings
+  document.querySelectorAll('input[name="se11-radio"]').forEach(r => {
+    r.onchange = () => { s.ddicRadio = r.value; render(); };
+  });
+  const se11InitForm = document.getElementById('se11-init-form');
+  if (se11InitForm) se11InitForm.onsubmit = e => {
+    e.preventDefault();
+    const inp = document.querySelector(`[data-se11-input="${s.ddicRadio || 'TABL'}"]`);
+    const name = (inp?.value || '').trim().toUpperCase();
+    if (name && MODEL.ddic[name]) {
+      s.ddicName = name;
+      s.ddicInitMode = false;
+      s.ddicTab = 'Fields';
+      setStatus('success', `Displayed ${MODEL.ddic[name].kind} ${name}.`);
+      render();
+    } else {
+      setStatus('error', `Dictionary object "${name || '(blank)'}" not found in repository.`);
+      renderStatusBar();
+    }
+  };
+  const btnSe11Initial = document.getElementById('btn-se11-initial');
+  if (btnSe11Initial) btnSe11Initial.onclick = () => { s.ddicInitMode = true; render(); };
+  const btnSe11InitCreate = document.getElementById('btn-se11-init-create');
+  if (btnSe11InitCreate) btnSe11InitCreate.onclick = () => {
+    document.getElementById('inp-new-kind').value = s.ddicRadio === 'DATA_TYPE' ? 'STRU' : (s.ddicRadio || 'TABL');
+    document.getElementById('create-obj-modal').classList.remove('hidden');
+  };
+  const btnSe11InitContents = document.getElementById('btn-se11-init-contents');
+  if (btnSe11InitContents) btnSe11InitContents.onclick = () => {
+    const inp = document.querySelector(`[data-se11-input="${s.ddicRadio || 'TABL'}"]`);
+    const name = (inp?.value || '').trim().toUpperCase();
+    if (name) { pushHistory(); s.tcode = 'SE16N'; s.se16.tableName = name; s.se16.subTab = 'criteria'; render(); }
+  };
+
+  // SE16N Selection Criteria Grid bindings
   const se16Sel = document.getElementById('se16-table-select');
-  if (se16Sel) se16Sel.onchange = e => { s.se16.tableName = e.target.value; s.se16.filter = ''; render(); };
+  if (se16Sel) se16Sel.onchange = e => { s.se16.tableName = e.target.value; s.se16.filter = ''; s.se16.criteria = {}; s.se16.hiddenCols = new Set(); render(); };
+  const se16Max = document.getElementById('se16-max-hits');
+  if (se16Max) se16Max.onchange = e => { s.se16.maxHits = Number(e.target.value) || 500; };
+  document.querySelectorAll('[data-se16-from]').forEach(el => {
+    el.oninput = () => { const c = el.dataset.se16From; if (!s.se16.criteria[c]) s.se16.criteria[c] = {}; s.se16.criteria[c].from = el.value; };
+  });
+  document.querySelectorAll('[data-se16-to]').forEach(el => {
+    el.oninput = () => { const c = el.dataset.se16To; if (!s.se16.criteria[c]) s.se16.criteria[c] = {}; s.se16.criteria[c].to = el.value; };
+  });
+  document.querySelectorAll('[data-se16-outcol]').forEach(el => {
+    el.onchange = () => {
+      if (!s.se16.hiddenCols) s.se16.hiddenCols = new Set();
+      if (el.checked) s.se16.hiddenCols.delete(el.dataset.se16Outcol);
+      else s.se16.hiddenCols.add(el.dataset.se16Outcol);
+    };
+  });
+  const btnSe16Exec = document.getElementById('btn-se16-exec');
+  if (btnSe16Exec) btnSe16Exec.onclick = () => { s.se16.subTab = 'data'; setStatus('success', `Executed SE16N selection on ${s.se16.tableName}.`); render(); };
+  const btnSe16Count = document.getElementById('btn-se16-count');
+  if (btnSe16Count) btnSe16Count.onclick = () => {
+    const tab = DB.tables[s.se16.tableName];
+    setStatus('info', `Number of entries in ${s.se16.tableName}: ${tab?.rows?.length || 0}.`);
+    renderStatusBar();
+  };
   const se16Flt = document.getElementById('se16-filter');
   if (se16Flt) se16Flt.oninput = e => {
     s.se16.filter = e.target.value;
@@ -2458,6 +2606,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'F8') {
     e.preventDefault();
+    if (cur().tcode === 'SE16N') { cur().se16.subTab = 'data'; render(); return; }
     if (cur().tcode === 'SE24' && cur().viewMode === 'runner') executeCurrentRunnerMethod();
     else openSe24Runner();
     return;
@@ -2680,6 +2829,8 @@ document.getElementById('github-repo-dropdown').onchange = async e => {
   }
 };
 document.getElementById('sidebar-filter').oninput = e => { cur().sidebarFilter = e.target.value; renderSidebar(); };
+const se80ScopeEl = document.getElementById('se80-scope-select');
+if (se80ScopeEl) se80ScopeEl.onchange = e => { cur().se80Scope = e.target.value; renderSidebar(); };
 document.getElementById('quick-jump').onchange = e => {
   const u = e.target.value;
   applyNavigationResult({ action: 'goto', targetKind: MODEL.oo[u] ? 'OO_OBJ' : 'DDIC', objectName: u, ddicName: u });

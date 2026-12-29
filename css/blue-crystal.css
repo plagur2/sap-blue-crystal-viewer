@@ -678,3 +678,152 @@ html.dark .sap800-tabstrip { background: #121c27; border-bottom: 1px solid var(-
   border-left: 1px solid var(--border);
   padding-left: 10px;
 }
+
+/* =====================================================================
+   Phase 18: Authentic SAP GUI 8.00 (Quartz Light) Visual Fidelity
+   ===================================================================== */
+.sap-svg { display: inline-block; vertical-align: -2px; flex-shrink: 0; }
+
+/* True SAP GUI 8.00 Quartz Light Tab Strip (light slate #eff1f3, pure white active tab with blue top accent) */
+html.theme-quartz .sap800-tabstrip {
+  background: #e8ecf0;
+  color: #32363a;
+  border-bottom: 1px solid #d1d7de;
+}
+html.theme-quartz .sap800-wintab {
+  background: transparent;
+  color: #515b65;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 4px 4px 0 0;
+  padding: 5px 12px;
+}
+html.theme-quartz .sap800-wintab:hover { background: rgba(255, 255, 255, 0.55); color: #1d2d3e; }
+html.theme-quartz .sap800-wintab.active {
+  background: #ffffff;
+  color: #0854a0;
+  border-color: #d1d7de;
+  border-top: 2px solid #0854a0;
+  margin-bottom: -1px;
+}
+html.theme-quartz .sap800-addtab { color: #32363a; }
+html.theme-quartz .sap800-addtab:hover { background: rgba(0, 0, 0, 0.06); }
+html.theme-quartz .sap800-repo-select,
+html.theme-quartz .sap800-topbtn {
+  background: #ffffff;
+  color: #1d2d3e;
+  border: 1px solid #b0b9c2;
+}
+html.theme-quartz .sap800-topbtn:hover { background: #ebf5fe; border-color: #0854a0; color: #0854a0; }
+html.theme-quartz .sap800-conn-pill {
+  background: #ffffff;
+  color: #32363a;
+  border: 1px solid #d1d7de;
+}
+
+/* Authentic SAP Quartz Flat Buttons & Square 2px Inputs */
+html.theme-quartz .sap-btn,
+html.theme-quartz .sap-btn-primary,
+html.theme-quartz .sap-btn-back {
+  border-radius: 2px;
+  font-size: 12px;
+  padding: 3px 9px;
+  box-shadow: none;
+  background-image: none;
+}
+html.theme-quartz .sap-btn {
+  background: #ffffff;
+  border: 1px solid #b0b9c2;
+  color: #1d2d3e;
+}
+html.theme-quartz .sap-btn:hover:not(:disabled) {
+  background: #ebf5fe;
+  border-color: #0854a0;
+  color: #0854a0;
+}
+html.theme-quartz .sap-btn-primary {
+  background: #0854a0;
+  border: 1px solid #0854a0;
+  color: #ffffff;
+}
+html.theme-quartz .sap-btn-primary:hover { background: #0a6ed1; }
+html.theme-quartz .sap-input {
+  border-radius: 2px;
+  border: 1px solid #89919a;
+  padding: 3px 6px;
+  font-size: 12px;
+  background: #ffffff;
+}
+html.theme-quartz .sap-input:focus { border-color: #0854a0; outline: 1px solid #0854a0; }
+
+/* Authentic SAP High-Density Table Control (SE24 / SE11 / SE16N) */
+html.theme-quartz table.alv th,
+html.theme-quartz table.alv td {
+  padding: 3px 8px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+html.theme-quartz table.alv th {
+  background: #f2f4f7;
+  color: #32363a;
+  font-weight: 600;
+  border-bottom: 1px solid #c5cdd6;
+}
+html.theme-quartz .sap-panel { border-radius: 2px; box-shadow: none; }
+html.theme-quartz .sap-panel-pad { padding: 10px 12px; }
+html.theme-quartz .sap-tab-active {
+  border-top: 2px solid #0854a0;
+  color: #0854a0;
+}
+
+/* SE80 Repository Browser Sidebar Header */
+.se80-nav-head {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding-bottom: 3px;
+  border-bottom: 1px solid var(--grid-line);
+}
+
+/* SAP Easy Access Classic Collapsible Menu Tree */
+.sap-menu-tree {
+  background: var(--card);
+  border: 1px solid var(--border);
+  padding: 10px 14px;
+  font-size: 12.5px;
+  min-height: 460px;
+}
+.sap-tree-node {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: 2px;
+  cursor: pointer;
+  border: none;
+  background: transparent;
+  width: 100%;
+  text-align: left;
+  color: var(--fg);
+}
+.sap-tree-node:hover { background: var(--secondary); color: var(--primary-dark); }
+.sap-tree-folder { font-weight: 600; color: var(--fg); margin-top: 2px; }
+.sap-tree-branch { padding-left: 18px; border-left: 1px dotted var(--border); margin-left: 8px; }
+
+/* Authentic SE11 Initial Screen Form Box */
+.se11-init-box {
+  background: var(--card);
+  border: 1px solid var(--border);
+  padding: 16px 20px;
+  max-width: 720px;
+}
+.se11-radio-row {
+  display: grid;
+  grid-template-columns: 185px 280px 1fr;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+}
+.se11-radio-row label { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12.5px; }
