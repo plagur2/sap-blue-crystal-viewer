@@ -13,7 +13,9 @@ class SapLogonDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         let bundleDir = Bundle.main.bundlePath
         let viewerDir = ProcessInfo.processInfo.environment["SAP_VIEWER_DIR"]
             ?? URL(fileURLWithPath: bundleDir).deletingLastPathComponent().deletingLastPathComponent().path
-        let repoDir = ProcessInfo.processInfo.environment["SAP_REPO_DIR"] ?? viewerDir
+        let siblingRepo = URL(fileURLWithPath: viewerDir).deletingLastPathComponent().appendingPathComponent("abap-ado-transport-sync").path
+        let defaultRepo = FileManager.default.fileExists(atPath: siblingRepo) ? siblingRepo : viewerDir
+        let repoDir = ProcessInfo.processInfo.environment["SAP_REPO_DIR"] ?? defaultRepo
 
         let rect = NSRect(x: 100, y: 100, width: 1380, height: 860)
         window = NSWindow(
@@ -71,12 +73,17 @@ class SapLogonDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         proc.standardError = pipe
         stderrPipe = pipe
 
+        let dbDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".sap-logon-800")
+        try? FileManager.default.createDirectory(at: dbDir, withIntermediateDirectories: true)
+        let dbFile = dbDir.appendingPathComponent("sap_local.db").path
+        proc.currentDirectoryURL = URL(fileURLWithPath: viewerDir)
+
         if FileManager.default.isExecutableFile(atPath: rustBin) {
             proc.executableURL = URL(fileURLWithPath: rustBin)
-            proc.arguments = ["--repo", repoDir, "--port", port]
+            proc.arguments = ["--repo", repoDir, "--port", port, "--db", dbFile]
         } else if FileManager.default.fileExists(atPath: pyScript), let py = findPython3() {
             proc.executableURL = URL(fileURLWithPath: py)
-            proc.arguments = [pyScript, "--ui", viewerDir, "--repo", repoDir, "--port", port]
+            proc.arguments = [pyScript, "--ui", viewerDir, "--repo", repoDir, "--port", port, "--db", dbFile]
         } else {
             return false
         }

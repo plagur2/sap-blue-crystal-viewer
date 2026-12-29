@@ -170,12 +170,18 @@ def main():
     ap.add_argument('--port', type=int, default=8000)
     ap.add_argument('--repo', default='.')
     ap.add_argument('--ui', default='')
-    ap.add_argument('--db', default='sap_local.db')
+    ap.add_argument('--db', default='')
     args = ap.parse_args()
 
     repo_dir = pathlib.Path(args.repo).resolve()
     ui_dir = pathlib.Path(args.ui).resolve() if args.ui else pathlib.Path(__file__).resolve().parent.parent
-    engine = SqliteHanaEngine(args.db)
+    if args.db == ':memory:':
+        db_path = ':memory:'
+    else:
+        db_file = pathlib.Path(args.db).expanduser() if args.db else (pathlib.Path.home() / '.sap-logon-800' / 'sap_local.db')
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+        db_path = str(db_file)
+    engine = SqliteHanaEngine(db_path)
     seed_file = repo_dir / 'sandbox' / 'hana-seed.json'
     if seed_file.exists():
         try: engine.load_seed(json.loads(seed_file.read_text('utf-8')))

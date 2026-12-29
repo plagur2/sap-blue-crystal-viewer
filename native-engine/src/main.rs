@@ -14,7 +14,13 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     let mut port = 8000u16;
     let mut repo_dir = PathBuf::from(".");
-    let mut db_path = String::from("sap_local.db");
+    let mut db_path = env::var("HOME")
+        .map(|h| {
+            let dir = PathBuf::from(h).join(".sap-logon-800");
+            let _ = fs::create_dir_all(&dir);
+            dir.join("sap_local.db").to_string_lossy().into_owned()
+        })
+        .unwrap_or_else(|_| String::from("sap_local.db"));
 
     let mut idx = 1;
     while idx < args.len() {
