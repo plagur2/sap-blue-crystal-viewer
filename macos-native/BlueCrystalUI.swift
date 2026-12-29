@@ -525,6 +525,8 @@ struct Se24View: View {
                     if !obj.superclass.isEmpty {
                         Text("Superclass:").font(.system(size: 12)).foregroundColor(theme.muted)
                         Text(obj.superclass).font(.system(size: 12, weight: .semibold, design: .monospaced)).foregroundColor(theme.link)
+                            .onTapGesture(count: 2) { app.navigateToDefinition(symbol: obj.superclass) }
+                            .help("Double-click to open definition")
                     }
                     Spacer()
                 }
@@ -725,6 +727,8 @@ struct Se24View: View {
                                                     .overlay(Rectangle().frame(width: 1).foregroundColor(theme.gridLine), alignment: .trailing)
                                                 SapCell(text: p.typing, width: 125, theme: theme)
                                                 SapCell(text: p.typeName, width: 260, theme: theme, color: theme.link)
+                                                    .onTapGesture(count: 2) { app.navigateToDefinition(symbol: p.typeName) }
+                                                    .help("Double-click to open type definition")
                                                 Spacer(minLength: 0)
                                             }
                                             .background(idx % 2 == 0 ? theme.card : theme.zebra)
@@ -837,6 +841,8 @@ struct Se24View: View {
                                         SapCell(text: a.level, width: 145, theme: theme, mono: false)
                                         SapCell(text: a.visibility, width: 100, theme: theme, mono: false)
                                         SapCell(text: a.typeName, width: 280, theme: theme, color: theme.link)
+                                            .onTapGesture(count: 2) { app.navigateToDefinition(symbol: a.typeName) }
+                                            .help("Double-click to open type definition")
                                         Spacer(minLength: 0)
                                     }
                                     .background(idx % 2 == 0 ? theme.card : theme.zebra)
@@ -869,7 +875,7 @@ struct Se24View: View {
                         Spacer()
                     }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(theme.card)
                 } else {
-                    NativeAbapEditor(text: $app.se24EditorText, isEditable: app.se24EditMode, isDarkMode: app.isDarkMode)
+                    NativeAbapEditor(text: $app.se24EditorText, isEditable: app.se24EditMode, isDarkMode: app.isDarkMode, onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) })
                 }
             }
         }
@@ -980,6 +986,8 @@ struct Se24View: View {
                                         .overlay(Rectangle().frame(width: 1).foregroundColor(theme.gridLine), alignment: .trailing)
                                     SapCell(text: p.typing, width: 115, theme: theme)
                                     SapCell(text: p.typeName, width: 240, theme: theme, color: theme.link)
+                                        .onTapGesture(count: 2) { app.navigateToDefinition(symbol: p.typeName) }
+                                        .help("Double-click to open type definition")
                                     Spacer(minLength: 0)
                                 }
                                 .background(idx % 2 == 0 ? theme.card : theme.zebra)
@@ -1003,7 +1011,7 @@ struct Se24View: View {
                 }
             }
 
-            NativeAbapEditor(text: $app.se24EditorText, isEditable: app.se24EditMode, isDarkMode: app.isDarkMode)
+            NativeAbapEditor(text: $app.se24EditorText, isEditable: app.se24EditMode, isDarkMode: app.isDarkMode, onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) })
         }
     }
 
@@ -1177,6 +1185,8 @@ struct Se11View: View {
                                     .frame(width: 48, height: 23)
                                     .overlay(Rectangle().frame(width: 1).foregroundColor(theme.gridLine), alignment: .trailing)
                                 SapCell(text: f.rollname.isEmpty ? "—" : f.rollname, width: 210, theme: theme, color: theme.link)
+                                    .onTapGesture(count: 2) { if !f.rollname.isEmpty { app.navigateToDefinition(symbol: f.rollname) } }
+                                    .help("Double-click to open Data Element definition")
                                 SapCell(text: f.datatype, width: 90, theme: theme)
                                 SapCell(text: "\(f.length)", width: 72, theme: theme, align: .trailing)
                                 Spacer(minLength: 0)
@@ -1384,7 +1394,7 @@ struct Se38View: View {
                         .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
                     Spacer()
                 }.padding(8).background(LinearGradient(colors: [theme.headerTop, theme.headerBot], startPoint: .top, endPoint: .bottom))
-                NativeAbapEditor(text: $app.se38EditorText, isEditable: app.se38EditMode, isDarkMode: app.isDarkMode)
+                NativeAbapEditor(text: $app.se38EditorText, isEditable: app.se38EditMode, isDarkMode: app.isDarkMode, onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) })
                 if let r = app.se38ExecResult, !r.writeOutput.isEmpty {
                     Text(r.writeOutput.joined(separator: "\n")).font(.system(size: 12, design: .monospaced)).foregroundColor(theme.fg)
                         .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(theme.card)
