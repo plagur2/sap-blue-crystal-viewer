@@ -165,8 +165,8 @@ enum AbapParser {
                 let body = stmt.replacingOccurrences(of: #"(?i)^(CLASS-METHODS|METHODS)\s+"#, with: "", options: .regularExpression)
                 let toks = body.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
                 if let mname = toks.first?.uppercased() {
-                    let params = parseMethodParams(body)
-                    methods.append(AbapMethod(name: mname, level: lvl, visibility: vis, description: "", parameters: params, code: ""))
+                    let (params, excs) = parseMethodSignature(body)
+                    methods.append(AbapMethod(name: mname, level: lvl, visibility: vis, description: "", parameters: params, exceptions: excs, code: ""))
                 }
             }
         }
@@ -197,24 +197,31 @@ enum AbapParser {
             }
         }
         for (mname, body) in implMap.sorted(by: { $0.key < $1.key }) {
-            methods.append(AbapMethod(name: mname, level: "Instance Method", visibility: "Public", description: "Interface implementation", parameters: [], code: body))
+            methods.append(AbapMethod(name: mname, level: "Instance Method", visibility: "Public", description: "Interface implementation", parameters: [], exceptions: [], code: body))
         }
 
         return AbapObject(name: name, kind: kind, folder: folder, description: desc, superclass: superclass, interfaces: interfaces, attributes: attributes, methods: methods, fullSource: raw, filePath: path)
     }
 
-    static func parseMethodParams(_ sig: String) -> [AbapParam] {
+    static func parseMethodSignature(_ sig: String) -> ([AbapParam], [String]) {
         var out: [AbapParam] = []
+        var excs: [String] = []
         var curKind = ""
         for rawLine in sig.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             let up = line.uppercased()
             for k in ["IMPORTING", "EXPORTING", "CHANGING", "RETURNING", "RAISING"] {
-                if up.hasPrefix(k) {
-                    curKind = k
-                }
+                if up.hasPrefix(k) { curKind = k }
             }
-            if curKind.isEmpty || curKind == "RAISING" { continue }
+            if curKind.isEmpty { continue }
+            if curKind == "RAISING" {
+                let clean = line.replacingOccurrences(of: #"(?i)^RAISING\s+"#, with: "", options: .regularExpression)
+                for tok in clean.components(separatedBy: .whitespaces).filter({ !$0.isEmpty }) {
+                    let u = tok.uppercased().replacingOccurrences(of: "RESUMABLE(", with: "").replacingOccurrences(of: ")", with: "")
+                    if !u.isEmpty && u != "RESUMABLE" { excs.append(u) }
+                }
+                continue
+            }
             let clean = line.replacingOccurrences(of: #"(?i)^(IMPORTING|EXPORTING|CHANGING|RETURNING)\s+"#, with: "", options: .regularExpression)
             if let r = clean.range(of: #"(?i)^(?:VALUE|REFERENCE)?\(?\s*([a-zA-Z0-9_]+)\s*\)?\s+(TYPE\s+REF\s+TO|TYPE|LIKE)\s+([^\s]+)"#, options: .regularExpression) {
                 let matched = String(clean[r])
@@ -224,7 +231,7 @@ enum AbapParser {
                 }
             }
         }
-        return out
+        return (out, excs)
     }
 
     static func splitStatements(_ code: String) -> [String] {

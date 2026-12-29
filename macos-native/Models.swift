@@ -35,7 +35,16 @@ struct AbapMethod: Identifiable, Hashable {
     let visibility: String
     let description: String
     let parameters: [AbapParam]
+    let exceptions: [String]
     var code: String
+}
+
+struct WhereUsedHit: Identifiable, Hashable {
+    var id: String { "\(className)_\(methodName)_\(line)" }
+    let className: String
+    let methodName: String
+    let line: Int
+    let snippet: String
 }
 
 struct AbapObject: Identifiable {

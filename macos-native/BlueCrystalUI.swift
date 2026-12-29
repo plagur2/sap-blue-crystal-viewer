@@ -242,6 +242,56 @@ struct SapRootView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
 
+            // 3b. Optional Bottom Where-Used Dock (when triggered from SE24 toolbar)
+            if app.showWhereUsedPanel {
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("Where-Used List: \(app.whereUsedSymbol) (\(app.whereUsedHits.count) hit(s))")
+                            .font(.system(size: 11.5, weight: .bold)).foregroundColor(theme.fg)
+                        Spacer()
+                        Button("Close") { app.showWhereUsedPanel = false }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(LinearGradient(colors: [theme.headerTop, theme.headerBot], startPoint: .top, endPoint: .bottom))
+                    .overlay(Rectangle().frame(height: 2).foregroundColor(theme.primary), alignment: .top)
+
+                    SapTableHeader(columns: [
+                        ("Class / Interface", 220, .leading),
+                        ("Method", 240, .leading),
+                        ("Line", 58, .trailing),
+                        ("Code Snippet", 520, .leading),
+                    ], theme: theme)
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(Array(app.whereUsedHits.enumerated()), id: \.element.id) { idx, hit in
+                                HStack(spacing: 0) {
+                                    SapRowSelector(selected: false, theme: theme)
+                                    SapCell(text: hit.className, width: 220, theme: theme, bold: true, color: theme.link)
+                                    SapCell(text: hit.methodName, width: 240, theme: theme)
+                                    SapCell(text: "\(hit.line)", width: 58, theme: theme, align: .trailing)
+                                    SapCell(text: hit.snippet, width: 520, theme: theme, color: theme.muted)
+                                    Spacer(minLength: 0)
+                                }
+                                .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                                .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if let obj = app.model.oo[hit.className], let m = obj.methods.first(where: { $0.name == hit.methodName }) {
+                                        app.tcode = .se24
+                                        app.se24InputName = obj.name
+                                        app.se24InObject = true
+                                        app.openSe24Method(m)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 155)
+                    .background(theme.card)
+                }
+            }
+
             // 4. Authentic SAP GUI Blue Crystal Bottom Status Bar
             HStack(spacing: 10) {
                 Image(systemName: app.statusIsError ? "xmark.octagon.fill" : "checkmark.circle.fill")
@@ -301,7 +351,11 @@ struct SapRootView: View {
 struct Se24View: View {
     @ObservedObject var app: SapAppState
     let theme: SapTheme
-    @State private var selectedMethodName: String = ""
+    @State private var showAddMethodBar: Bool = false
+    @State private var newMethodName: String = ""
+    @State private var newMethodLevel: String = "Instance Method"
+    @State private var newMethodVis: String = "Public"
+    @State private var hideInheritedFilter: Bool = false
 
     var allClassNames: [String] {
         app.model.oo.values.filter { $0.kind == "CLAS" || $0.kind == "INTF" }.map(\.name).sorted()
@@ -506,47 +560,261 @@ struct Se24View: View {
 
             Group {
                 if app.se24Tab == "Methods" {
+                    let activeSel = app.se24SelectedMethod.isEmpty ? (obj.methods.first?.name ?? "") : app.se24SelectedMethod
+                    let selMeth = obj.methods.first(where: { $0.name == activeSel }) ?? obj.methods.first
+                    let visibleMethods = hideInheritedFilter ? obj.methods.filter { !$0.name.contains("~") } : obj.methods
+
                     VStack(spacing: 0) {
-                        SapTableHeader(columns: [
-                            ("Method", 300, .leading),
-                            ("Level", 130, .leading),
-                            ("Visibility", 95, .leading),
-                            ("Params", 75, .trailing),
-                            ("Actions", 135, .leading),
-                            ("Description", 300, .leading),
-                        ], theme: theme)
-                        ScrollView {
-                            VStack(spacing: 0) {
-                                ForEach(Array(obj.methods.enumerated()), id: \.element.id) { idx, m in
-                                    let isSel = selectedMethodName == m.name
-                                    HStack(spacing: 0) {
-                                        SapRowSelector(selected: isSel, theme: theme)
-                                        SapCell(text: m.name, width: 300, theme: theme, bold: true, color: theme.link)
-                                        SapCell(text: m.level, width: 130, theme: theme, mono: false)
-                                        SapCell(text: m.visibility, width: 95, theme: theme, mono: false)
-                                        SapCell(text: "\(m.parameters.count)", width: 75, theme: theme, align: .trailing)
-                                        HStack(spacing: 5) {
-                                            Button("Code") { app.openSe24Method(m) }
-                                                .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
-                                            if !m.code.isEmpty {
-                                                Button("F8") {
-                                                    app.se24TestMethod = m.name
-                                                    app.se24ExecResult = nil
-                                                    app.se24TestMode = true
-                                                }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                        // AUTHENTIC SAP SE24 METHODS TOOLBAR (Parameters | Exceptions | Sourcecode | Filter | Copy | Where-Used | + | - | Cut)
+                        HStack(spacing: 4) {
+                            if app.se24MethodSubView != "list" {
+                                Button(action: { app.se24MethodSubView = "list" }) {
+                                    Label("Methods", systemImage: "arrow.left")
+                                }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                                Divider().frame(height: 18)
+                            }
+                            Button(action: {
+                                if let sm = selMeth { app.se24SelectedMethod = sm.name; app.se24MethodSubView = (app.se24MethodSubView == "params" ? "list" : "params") }
+                            }) {
+                                Label("Parameters", systemImage: "list.bullet.rectangle")
+                            }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.se24MethodSubView == "params"))
+
+                            Button(action: {
+                                if let sm = selMeth { app.se24SelectedMethod = sm.name; app.se24MethodSubView = (app.se24MethodSubView == "exceptions" ? "list" : "exceptions") }
+                            }) {
+                                Label("Exceptions", systemImage: "bolt.fill")
+                            }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.se24MethodSubView == "exceptions"))
+
+                            Button(action: {
+                                if let sm = selMeth { app.openSe24Method(sm) }
+                            }) {
+                                Label("Sourcecode", systemImage: "doc.plaintext")
+                            }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+
+                            Divider().frame(height: 18)
+
+                            Button(action: { hideInheritedFilter.toggle() }) {
+                                Image(systemName: "puzzlepiece.extension")
+                            }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: hideInheritedFilter))
+                            .help("Toggle Interface / Inherited Methods Filter")
+
+                            Button(action: {
+                                if let sm = selMeth {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(sm.code.isEmpty ? sm.name : sm.code, forType: .string)
+                                    app.setStatus("Copied \(obj.name)=>\(sm.name) to clipboard.")
+                                }
+                            }) {
+                                Image(systemName: "doc.on.doc")
+                            }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                            .help("Copy Selected Method")
+
+                            Button(action: {
+                                if let sm = selMeth { app.runWhereUsed(symbol: sm.name) }
+                            }) {
+                                Image(systemName: "arrow.triangle.branch")
+                            }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                            .help("Where-Used List (Ctrl+Shift+F3)")
+
+                            Divider().frame(height: 18)
+
+                            Button(action: { showAddMethodBar.toggle() }) {
+                                Image(systemName: "plus.rectangle.on.rectangle")
+                                    .foregroundColor(theme.green)
+                            }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                            .help("Insert Row / Add New Method")
+
+                            Button(action: {
+                                if app.se24EditMode { app.deleteSelectedMethodFromActiveClass() }
+                                else { app.setStatus("Switch to Change Mode first to delete a method.", error: true) }
+                            }) {
+                                Image(systemName: "minus.rectangle")
+                                    .foregroundColor(theme.red)
+                            }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                            .help("Delete Selected Method (Change Mode)")
+
+                            Button(action: {
+                                if let sm = selMeth {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(sm.code, forType: .string)
+                                    if app.se24EditMode { app.deleteSelectedMethodFromActiveClass() }
+                                    app.setStatus("Cut/copied \(sm.name) to clipboard.")
+                                }
+                            }) {
+                                Image(systemName: "scissors")
+                            }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                            .help("Cut Method")
+
+                            Spacer()
+                            if let sm = selMeth {
+                                Text("Selected: \(sm.name) (\(sm.parameters.count)p / \(sm.exceptions.count)e)")
+                                    .font(.system(size: 11, design: .monospaced)).foregroundColor(theme.muted)
+                            }
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .background(LinearGradient(colors: [theme.shellTop, theme.shellMid], startPoint: .top, endPoint: .bottom))
+                        .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+
+                        // Optional Inline Insert Method Bar
+                        if showAddMethodBar {
+                            HStack(spacing: 8) {
+                                Text("New Method:").font(.system(size: 11.5, weight: .bold)).foregroundColor(theme.fg)
+                                TextField("Z_MY_METHOD", text: $newMethodName)
+                                    .textFieldStyle(.plain).font(.system(size: 12, design: .monospaced)).foregroundColor(theme.fg)
+                                    .padding(.horizontal, 6).padding(.vertical, 3).frame(width: 200)
+                                    .background(theme.inputBg).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+                                Picker("", selection: $newMethodLevel) {
+                                    Text("Instance Method").tag("Instance Method")
+                                    Text("Static Method").tag("Static Method")
+                                }.labelsHidden().frame(width: 135)
+                                Picker("", selection: $newMethodVis) {
+                                    Text("Public").tag("Public")
+                                    Text("Protected").tag("Protected")
+                                    Text("Private").tag("Private")
+                                }.labelsHidden().frame(width: 95)
+                                Button("Add") {
+                                    app.addStubMethodToActiveClass(name: newMethodName, level: newMethodLevel, visibility: newMethodVis)
+                                    newMethodName = ""
+                                    showAddMethodBar = false
+                                }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                                Button("Cancel") { showAddMethodBar = false }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(theme.zebra)
+                            .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+                        }
+
+                        if app.se24MethodSubView == "params", let sm = selMeth {
+                            // SE24 METHOD PARAMETERS SCREEN
+                            HStack {
+                                Text("Method \(obj.name) => \(sm.name) — Parameters (\(sm.parameters.count))")
+                                    .font(.system(size: 12, weight: .bold, design: .monospaced)).foregroundColor(theme.link)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 5).background(theme.zebra)
+                            .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+
+                            SapTableHeader(columns: [
+                                ("Parameter", 220, .leading),
+                                ("Type", 105, .leading),
+                                ("Opt.", 48, .center),
+                                ("Typing Method", 125, .leading),
+                                ("Associated Type", 260, .leading),
+                            ], theme: theme)
+                            ScrollView {
+                                VStack(spacing: 0) {
+                                    if sm.parameters.isEmpty {
+                                        Text("No explicit parameters declared on \(sm.name).")
+                                            .font(.system(size: 12)).foregroundColor(theme.muted).padding(16)
+                                    } else {
+                                        ForEach(Array(sm.parameters.enumerated()), id: \.element.id) { idx, p in
+                                            HStack(spacing: 0) {
+                                                SapRowSelector(selected: false, theme: theme)
+                                                SapCell(text: p.name, width: 220, theme: theme, bold: true)
+                                                SapCell(text: p.kind, width: 105, theme: theme, color: theme.link)
+                                                Image(systemName: p.optional ? "checkmark.square.fill" : "square")
+                                                    .foregroundColor(p.optional ? theme.primary : theme.muted)
+                                                    .frame(width: 48, height: 23)
+                                                    .overlay(Rectangle().frame(width: 1).foregroundColor(theme.gridLine), alignment: .trailing)
+                                                SapCell(text: p.typing, width: 125, theme: theme)
+                                                SapCell(text: p.typeName, width: 260, theme: theme, color: theme.link)
+                                                Spacer(minLength: 0)
+                                            }
+                                            .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                                            .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                                        }
+                                    }
+                                }
+                            }
+                        } else if app.se24MethodSubView == "exceptions", let sm = selMeth {
+                            // SE24 METHOD EXCEPTIONS SCREEN
+                            HStack {
+                                Text("Method \(obj.name) => \(sm.name) — Exceptions / RAISING (\(sm.exceptions.count))")
+                                    .font(.system(size: 12, weight: .bold, design: .monospaced)).foregroundColor(theme.link)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 5).background(theme.zebra)
+                            .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+
+                            SapTableHeader(columns: [
+                                ("Exception Class", 280, .leading),
+                                ("Description", 420, .leading),
+                            ], theme: theme)
+                            ScrollView {
+                                VStack(spacing: 0) {
+                                    if sm.exceptions.isEmpty {
+                                        Text("No RAISING exceptions declared on \(sm.name).")
+                                            .font(.system(size: 12)).foregroundColor(theme.muted).padding(16)
+                                    } else {
+                                        ForEach(Array(sm.exceptions.enumerated()), id: \.offset) { idx, ex in
+                                            HStack(spacing: 0) {
+                                                SapRowSelector(selected: false, theme: theme)
+                                                SapCell(text: ex, width: 280, theme: theme, bold: true, color: theme.red)
+                                                SapCell(text: app.model.oo[ex]?.description ?? "Exception Class", width: 420, theme: theme, mono: false, color: theme.muted)
+                                                Spacer(minLength: 0)
+                                            }
+                                            .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                                            .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                                            .contentShape(Rectangle())
+                                            .onTapGesture(count: 2) {
+                                                if app.model.oo[ex] != nil { app.se24InputName = ex; app.openSe24Object(edit: false) }
                                             }
                                         }
-                                        .padding(.horizontal, 6)
-                                        .frame(width: 135, height: 23, alignment: .leading)
-                                        .overlay(Rectangle().frame(width: 1).foregroundColor(theme.gridLine), alignment: .trailing)
-                                        SapCell(text: m.description.isEmpty ? "—" : m.description, width: 300, theme: theme, mono: false, color: theme.muted)
-                                        Spacer(minLength: 0)
                                     }
-                                    .background(isSel ? theme.rowSelected : (idx % 2 == 0 ? theme.card : theme.zebra))
-                                    .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture(count: 2) { app.openSe24Method(m) }
-                                    .onTapGesture { selectedMethodName = m.name }
+                                }
+                            }
+                        } else {
+                            // SE24 MAIN METHODS TABLE
+                            SapTableHeader(columns: [
+                                ("Method", 300, .leading),
+                                ("Level", 130, .leading),
+                                ("Visibility", 95, .leading),
+                                ("Params", 68, .trailing),
+                                ("Exc.", 52, .trailing),
+                                ("Actions", 125, .leading),
+                                ("Description", 260, .leading),
+                            ], theme: theme)
+                            ScrollView {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(visibleMethods.enumerated()), id: \.element.id) { idx, m in
+                                        let isSel = activeSel == m.name
+                                        HStack(spacing: 0) {
+                                            SapRowSelector(selected: isSel, theme: theme)
+                                            SapCell(text: m.name, width: 300, theme: theme, bold: true, color: theme.link)
+                                            SapCell(text: m.level, width: 130, theme: theme, mono: false)
+                                            SapCell(text: m.visibility, width: 95, theme: theme, mono: false)
+                                            SapCell(text: "\(m.parameters.count)", width: 68, theme: theme, align: .trailing)
+                                            SapCell(text: "\(m.exceptions.count)", width: 52, theme: theme, align: .trailing)
+                                            HStack(spacing: 4) {
+                                                Button("Code") { app.openSe24Method(m) }
+                                                    .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                                                if !m.code.isEmpty {
+                                                    Button("F8") {
+                                                        app.se24TestMethod = m.name
+                                                        app.se24ExecResult = nil
+                                                        app.se24TestMode = true
+                                                    }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                                                }
+                                            }
+                                            .padding(.horizontal, 5)
+                                            .frame(width: 125, height: 23, alignment: .leading)
+                                            .overlay(Rectangle().frame(width: 1).foregroundColor(theme.gridLine), alignment: .trailing)
+                                            SapCell(text: m.description.isEmpty ? "—" : m.description, width: 260, theme: theme, mono: false, color: theme.muted)
+                                            Spacer(minLength: 0)
+                                        }
+                                        .background(isSel ? theme.rowSelected : (idx % 2 == 0 ? theme.card : theme.zebra))
+                                        .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture(count: 2) { app.openSe24Method(m) }
+                                        .onTapGesture { app.se24SelectedMethod = m.name }
+                                    }
                                 }
                             }
                         }
@@ -608,19 +876,76 @@ struct Se24View: View {
     }
 
     private func se24MethodEditorScreen(obj: AbapObject, methodName: String) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Button(action: { app.se24ActiveMethod = nil }) { Label("Back to Methods (F3)", systemImage: "arrow.left") }
+        let mIdx = obj.methods.firstIndex(where: { $0.name == methodName })
+        let curM = mIdx.map { obj.methods[$0] }
+        let prevM = (mIdx ?? 0) > 0 ? obj.methods[(mIdx ?? 1) - 1] : nil
+        let nextM = (mIdx ?? obj.methods.count) + 1 < obj.methods.count ? obj.methods[(mIdx ?? 0) + 1] : nil
+
+        return VStack(spacing: 0) {
+            // AUTHENTIC SE24 METHOD CODE VIEWER TOOLBAR (All Classic SAP Buttons!)
+            HStack(spacing: 5) {
+                Button(action: { app.se24ActiveMethod = nil }) { Label("Methods (F3)", systemImage: "arrow.left") }
                     .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
-                Text("\(obj.name) => \(methodName)").font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(theme.fg)
-                Spacer()
+
                 Button(action: { app.se24EditMode.toggle() }) {
                     Label(app.se24EditMode ? "Display" : "Change", systemImage: app.se24EditMode ? "eyeglasses" : "pencil")
                 }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.se24EditMode))
-                if app.se24EditMode {
-                    Button(action: { app.saveActiveSe24Edit() }) { Label("Save", systemImage: "square.and.arrow.down") }
-                        .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+
+                Button(action: { _ = app.checkSe24Syntax() }) {
+                    Label("Check", systemImage: "checkmark.shield")
+                }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                    .help("Syntax Check (Ctrl+F2)")
+
+                Button(action: {
+                    if app.checkSe24Syntax() {
+                        app.saveActiveSe24Edit()
+                        app.setStatus("Activated \(obj.name)=>\(methodName) (Active).")
+                    }
+                }) {
+                    Label("Activate", systemImage: "bolt.fill")
+                }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.se24EditMode))
+                    .help("Activate (Ctrl+F3)")
+
+                Divider().frame(height: 18)
+
+                Button(action: { app.runWhereUsed(symbol: methodName) }) {
+                    Label("Where-Used", systemImage: "arrow.triangle.branch")
+                }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+
+                Button(action: { app.se24ShowSignature.toggle() }) {
+                    Label("Signature", systemImage: "list.bullet.rectangle")
+                }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.se24ShowSignature))
+                    .help("Toggle Method Signature (Parameters & Exceptions)")
+
+                Button(action: { app.prettyPrintSe24Editor() }) {
+                    Text("Pretty Printer")
+                }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                    .disabled(!app.se24EditMode)
+                    .help("Pretty Printer (Shift+F1)")
+
+                Menu("Pattern") {
+                    Button("SELECT ... INTO TABLE") {
+                        app.se24EditorText += "\n    SELECT * FROM e070 INTO TABLE @DATA(lt_rows).\n"
+                    }
+                    Button("WRITE / Output") {
+                        app.se24EditorText += "\n    WRITE / 'Output line'.\n"
+                    }
+                    Button("TRY ... CATCH") {
+                        app.se24EditorText += "\n    TRY.\n      \" ...\n    CATCH cx_root INTO DATA(lx_err).\n    ENDTRY.\n"
+                    }
                 }
+                .disabled(!app.se24EditMode)
+                .frame(width: 82)
+
+                Divider().frame(height: 18)
+
+                Button(action: { if let p = prevM { app.openSe24Method(p) } }) { Image(systemName: "chevron.left") }
+                    .buttonStyle(SapBlueCrystalButtonStyle(theme: theme)).disabled(prevM == nil).help("Previous Method")
+                Button(action: { if let n = nextM { app.openSe24Method(n) } }) { Image(systemName: "chevron.right") }
+                    .buttonStyle(SapBlueCrystalButtonStyle(theme: theme)).disabled(nextM == nil).help("Next Method")
+
+                Spacer()
+
                 Button(action: {
                     app.se24TestMethod = methodName
                     app.se24ExecResult = nil
@@ -628,9 +953,55 @@ struct Se24View: View {
                 }) { Label("Test (F8)", systemImage: "play.circle") }
                     .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
             }
-            .padding(8)
+            .padding(.horizontal, 8).padding(.vertical, 6)
             .background(LinearGradient(colors: [theme.headerTop, theme.headerBot], startPoint: .top, endPoint: .bottom))
             .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+
+            // Collapsible Authentic SE24 Signature Panel (Parameters + Exceptions)
+            if app.se24ShowSignature, let cm = curM, (!cm.parameters.isEmpty || !cm.exceptions.isEmpty) {
+                VStack(spacing: 0) {
+                    SapTableHeader(columns: [
+                        ("Parameter", 200, .leading),
+                        ("Kind", 100, .leading),
+                        ("Opt.", 44, .center),
+                        ("Typing", 115, .leading),
+                        ("Associated Type", 240, .leading),
+                    ], theme: theme)
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(Array(cm.parameters.enumerated()), id: \.element.id) { idx, p in
+                                HStack(spacing: 0) {
+                                    SapRowSelector(selected: false, theme: theme)
+                                    SapCell(text: p.name, width: 200, theme: theme, bold: true)
+                                    SapCell(text: p.kind, width: 100, theme: theme, color: theme.link)
+                                    Image(systemName: p.optional ? "checkmark.square.fill" : "square")
+                                        .foregroundColor(p.optional ? theme.primary : theme.muted)
+                                        .frame(width: 44, height: 23)
+                                        .overlay(Rectangle().frame(width: 1).foregroundColor(theme.gridLine), alignment: .trailing)
+                                    SapCell(text: p.typing, width: 115, theme: theme)
+                                    SapCell(text: p.typeName, width: 240, theme: theme, color: theme.link)
+                                    Spacer(minLength: 0)
+                                }
+                                .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                                .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 118)
+                    .background(theme.card)
+
+                    if !cm.exceptions.isEmpty {
+                        HStack {
+                            Text("RAISING:").font(.system(size: 11, weight: .bold)).foregroundColor(theme.muted)
+                            Text(cm.exceptions.joined(separator: ", "))
+                                .font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundColor(theme.red)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 4).background(theme.zebra)
+                        .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+                    }
+                }
+            }
 
             NativeAbapEditor(text: $app.se24EditorText, isEditable: app.se24EditMode, isDarkMode: app.isDarkMode)
         }
