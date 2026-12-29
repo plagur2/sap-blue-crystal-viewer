@@ -1,0 +1,348 @@
+import Foundation
+import SwiftUI
+
+final class SapAppState: ObservableObject {
+    @Published var model = SapRepositoryModel()
+    @Published var tcode: SapTCode = .se24
+    @Published var okCodeInput: String = ""
+    @Published var statusText: String = "Initializing SAP Logon 800 Native..."
+    @Published var statusIsError: Bool = false
+
+    // Repositories dropdown (default local CTS + all plagur2 GitHub repos)
+    @Published var availableRepos: [GitHubRepoItem] = []
+    @Published var selectedRepoFullName: String = "local/abap-ado-transport-sync"
+    @Published var localRepoURL: URL? = nil
+
+    // SE24 State (starts on authentic Class Builder: Initial Screen!)
+    @Published var se24InputName: String = ""
+    @Published var se24InObject: Bool = false
+    @Published var se24EditMode: Bool = false
+    @Published var se24Tab: String = "Methods"
+    @Published var se24ActiveMethod: String? = nil
+    @Published var se24EditorText: String = ""
+    @Published var se24TestMode: Bool = false
+    @Published var se24TestMethod: String = ""
+    @Published var se24TestInputs: [String: String] = [:]
+    @Published var se24ExecResult: AbapExecResult? = nil
+
+    // SE11 State (starts on authentic ABAP Dictionary: Initial Screen!)
+    @Published var se11Radio: String = "TABL"
+    @Published var se11InputName: String = ""
+    @Published var se11InObject: Bool = false
+    @Published var se11Tab: String = "Fields"
+
+    // SE16N State (starts on authentic Selection Criteria!)
+    @Published var se16TableName: String = ""
+    @Published var se16MaxHits: String = "500"
+    @Published var se16ShowResults: Bool = false
+    @Published var se16ShowSql: Bool = false
+    @Published var se16FromFilters: [String: String] = [:]
+    @Published var se16ToFilters: [String: String] = [:]
+    @Published var se16SqlText: String = "SELECT * FROM E070"
+    @Published var se16SqlResult: SqlQueryResult? = nil
+
+    // SE38 State
+    @Published var se38InputName: String = ""
+    @Published var se38InObject: Bool = false
+    @Published var se38EditMode: Bool = false
+    @Published var se38EditorText: String = ""
+    @Published var se38ExecResult: AbapExecResult? = nil
+
+    // SE80 State
+    @Published var se80Filter: String = ""
+
+    // Navigation history for F3 Back
+    struct NavSnapshot {
+        let tcode: SapTCode
+        let se24InObject: Bool
+        let se24ActiveMethod: String?
+        let se24TestMode: Bool
+        let se11InObject: Bool
+        let se16ShowResults: Bool
+        let se38InObject: Bool
+    }
+    @Published var history: [NavSnapshot] = []
+
+    let db: NativeSqliteEngine
+
+    init() {
+        let dbFile = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".sap-logon-800")
+            .appendingPathComponent("sap_native.db").path
+        self.db = NativeSqliteEngine(dbPath: dbFile)
+
+        // Default local CTS repo auto-discovery
+        let envRepo = ProcessInfo.processInfo.environment["SAP_REPO_DIR"]
+        let defaultCts = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/antigravity/scratch/abap-ado-transport-sync")
+        let repoUrl = envRepo.map { URL(fileURLWithPath: $0) } ?? defaultCts
+
+        let localItem = GitHubRepoItem(fullName: "local/abap-ado-transport-sync", owner: "local", repo: "abap-ado-transport-sync", defaultBranch: "local", isLocal: true)
+        let ghCtsItem = GitHubRepoItem(fullName: "plagur2/abap-ado-transport-sync", owner: "plagur2", repo: "abap-ado-transport-sync", defaultBranch: "main", isLocal: false)
+        self.availableRepos = [localItem, ghCtsItem]
+
+        if FileManager.default.fileExists(atPath: repoUrl.path) {
+            self.localRepoURL = repoUrl
+            self.selectedRepoFullName = localItem.fullName
+            loadLocalRepo(repoUrl)
+        } else {
+            self.selectedRepoFullName = ghCtsItem.fullName
+            loadGitHubRepo(owner: "plagur2", repo: "abap-ado-transport-sync", branch: "main")
+        }
+        fetchAllPlagur2Repos()
+    }
+
+    var screenTitle: String {
+        switch tcode {
+        case .easyAccess: return "SAP Easy Access"
+        case .se24:
+            if se24TestMode { return "Test Class \(se24InputName.uppercased()) — Execution Environment" }
+            if let m = se24ActiveMethod { return "Class Builder: \(se24EditMode ? "Change" : "Display") Method \(se24InputName.uppercased())=>\(m)" }
+            if se24InObject { return "Class Builder: \(se24EditMode ? "Change" : "Display") Class \(se24InputName.uppercased())" }
+            return "Class Builder: Initial Screen"
+        case .se11:
+            if se11InObject { return "Dictionary: Display \(model.ddic[se11InputName.uppercased()]?.kind ?? "Object") \(se11InputName.uppercased())" }
+            return "ABAP Dictionary: Initial Screen"
+        case .se16n:
+            return se16ShowResults ? "General Table Display: \(se16TableName) — ALV Grid" : "General Table Display"
+        case .se38:
+            if se38InObject { return "ABAP Editor: \(se38EditMode ? "Change" : "Display") Report \(se38InputName.uppercased())" }
+            return "ABAP Editor: Initial Screen"
+        case .se09: return "Transport Organizer"
+        case .se80: return "Object Navigator"
+        }
+    }
+
+    func pushHistory() {
+        history.append(NavSnapshot(
+            tcode: tcode, se24InObject: se24InObject, se24ActiveMethod: se24ActiveMethod,
+            se24TestMode: se24TestMode, se11InObject: se11InObject, se16ShowResults: se16ShowResults, se38InObject: se38InObject
+        ))
+        if history.count > 40 { history.removeFirst() }
+    }
+
+    func goBack() {
+        if let prev = history.popLast() {
+            tcode = prev.tcode
+            se24InObject = prev.se24InObject
+            se24ActiveMethod = prev.se24ActiveMethod
+            se24TestMode = prev.se24TestMode
+            se11InObject = prev.se11InObject
+            se16ShowResults = prev.se16ShowResults
+            se38InObject = prev.se38InObject
+            setStatus("Returned to \(screenTitle).")
+            return
+        }
+        // Smart SAP F3 back within current transaction
+        if tcode == .se24 {
+            if se24TestMode { se24TestMode = false }
+            else if se24ActiveMethod != nil { se24ActiveMethod = nil }
+            else if se24InObject { se24InObject = false }
+            else { tcode = .easyAccess }
+        } else if tcode == .se11 && se11InObject {
+            se11InObject = false
+        } else if tcode == .se16n && se16ShowResults {
+            se16ShowResults = false
+        } else if tcode == .se38 && se38InObject {
+            se38InObject = false
+        } else {
+            tcode = .easyAccess
+        }
+    }
+
+    func setStatus(_ msg: String, error: Bool = false) {
+        statusText = msg
+        statusIsError = error
+    }
+
+    func executeOkCode(_ raw: String) {
+        let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if cmd.isEmpty { return }
+        okCodeInput = ""
+        if cmd == "/N" {
+            tcode = .easyAccess; se24InObject = false; se24ActiveMethod = nil; se24TestMode = false
+            se11InObject = false; se16ShowResults = false; se38InObject = false; history.removeAll()
+            setStatus("Exited to SAP Easy Access.")
+            return
+        }
+        let target = cmd.hasPrefix("/N") || cmd.hasPrefix("/O") ? String(cmd.dropFirst(2)) : cmd
+        if let tx = SapTCode(rawValue: target) {
+            pushHistory()
+            tcode = tx
+            se24InObject = false; se24ActiveMethod = nil; se24TestMode = false
+            se11InObject = false; se16ShowResults = false; se38InObject = false
+            setStatus("Started transaction \(tx.rawValue).")
+        } else {
+            setStatus("Transaction \(target) does not exist. Try SE24, SE11, SE16N, SE38, SE09, SE80, or /n.", error: true)
+        }
+    }
+
+    func loadLocalRepo(_ url: URL) {
+        let parsed = AbapParser.loadLocalDirectory(url)
+        applyLoadedModel(parsed, label: "LOCAL \(url.lastPathComponent)")
+    }
+
+    func applyLoadedModel(_ parsed: SapRepositoryModel, label: String) {
+        self.model = parsed
+        var seedCount = 0
+        if let seed = parsed.sandboxSeedJson {
+            seedCount = db.loadSeedJson(seed)
+        }
+        let sortedClasses = parsed.oo.values.filter { $0.kind == "CLAS" || $0.kind == "INTF" }.map(\.name).sorted()
+        if se24InputName.isEmpty || parsed.oo[se24InputName.uppercased()] == nil {
+            se24InputName = sortedClasses.first ?? ""
+        }
+        let sortedTables = parsed.ddic.values.filter { $0.kind == "TABL" }.map(\.name).sorted()
+        if se11InputName.isEmpty || parsed.ddic[se11InputName.uppercased()] == nil {
+            se11InputName = sortedTables.first ?? parsed.ddic.keys.sorted().first ?? ""
+        }
+        let dbTables = db.listTableNames()
+        if se16TableName.isEmpty || !dbTables.contains(se16TableName) {
+            se16TableName = dbTables.first(where: { $0.hasPrefix("Z") }) ?? dbTables.first ?? ""
+        }
+        let progs = parsed.oo.values.filter { $0.kind == "PROG" }.map(\.name).sorted()
+        se38InputName = progs.first ?? ""
+        setStatus("Connected to \(label): \(parsed.oo.count) OO, \(parsed.ddic.count) DDIC, \(seedCount) SQLite tables (SQLite \(db.sqliteVersion)).")
+    }
+
+    func selectRepo(_ fullName: String) {
+        selectedRepoFullName = fullName
+        guard let item = availableRepos.first(where: { $0.fullName == fullName }) else { return }
+        se24InObject = false; se24ActiveMethod = nil; se24TestMode = false; se11InObject = false
+        if item.isLocal, let url = localRepoURL {
+            loadLocalRepo(url)
+        } else {
+            loadGitHubRepo(owner: item.owner, repo: item.repo, branch: item.defaultBranch)
+        }
+    }
+
+    func fetchAllPlagur2Repos() {
+        guard let url = URL(string: "https://api.github.com/users/plagur2/repos?per_page=100&sort=updated") else { return }
+        var req = URLRequest(url: url)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, _ in
+            guard let data = data,
+                  let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+            let fetched = arr.compactMap { r -> GitHubRepoItem? in
+                guard let fn = r["full_name"] as? String,
+                      let name = r["name"] as? String,
+                      let owner = (r["owner"] as? [String: Any])?["login"] as? String else { return nil }
+                let br = (r["default_branch"] as? String) ?? "main"
+                return GitHubRepoItem(fullName: fn, owner: owner, repo: name, defaultBranch: br, isLocal: false)
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                var list: [GitHubRepoItem] = []
+                if self.localRepoURL != nil {
+                    list.append(GitHubRepoItem(fullName: "local/abap-ado-transport-sync", owner: "local", repo: "abap-ado-transport-sync", defaultBranch: "local", isLocal: true))
+                }
+                let sorted = fetched.sorted { a, b in
+                    if a.repo == "abap-ado-transport-sync" { return true }
+                    if b.repo == "abap-ado-transport-sync" { return false }
+                    return a.fullName < b.fullName
+                }
+                list.append(contentsOf: sorted)
+                if !list.isEmpty { self.availableRepos = list }
+            }
+        }.resume()
+    }
+
+    func loadGitHubRepo(owner: String, repo: String, branch: String) {
+        setStatus("Loading \(owner)/\(repo)@\(branch) from GitHub...")
+        guard let treeUrl = URL(string: "https://api.github.com/repos/\(owner)/\(repo)/git/trees/\(branch)?recursive=1") else { return }
+        var req = URLRequest(url: treeUrl)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
+            guard let self = self else { return }
+            if let err = err {
+                DispatchQueue.main.async { self.setStatus("GitHub error: \(err.localizedDescription)", error: true) }
+                return
+            }
+            guard let data = data,
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tree = json["tree"] as? [[String: Any]] else {
+                DispatchQueue.main.async { self.setStatus("Could not read tree for \(owner)/\(repo)@\(branch).", error: true) }
+                return
+            }
+            let paths = tree.compactMap { item -> String? in
+                guard (item["type"] as? String) == "blob", let p = item["path"] as? String else { return nil }
+                let low = p.lowercased()
+                return AbapParser.supportedSuffixes.contains(where: { low.hasSuffix($0) }) ? p : nil
+            }
+            let group = DispatchGroup()
+            var fileMap: [String: String] = [:]
+            let lock = NSLock()
+            for p in paths {
+                guard let rawUrl = URL(string: "https://raw.githubusercontent.com/\(owner)/\(repo)/\(branch)/\(p)") else { continue }
+                group.enter()
+                URLSession.shared.dataTask(with: rawUrl) { d, _, _ in
+                    if let d = d, let txt = String(data: d, encoding: .utf8) {
+                        lock.lock(); fileMap[p] = txt; lock.unlock()
+                    }
+                    group.leave()
+                }.resume()
+            }
+            group.notify(queue: .main) {
+                let parsed = AbapParser.buildModel(from: fileMap)
+                self.applyLoadedModel(parsed, label: "\(owner)/\(repo)@\(branch)")
+            }
+        }.resume()
+    }
+
+    func openSe24Object(edit: Bool) {
+        let key = se24InputName.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard let obj = model.oo[key] else {
+            setStatus("Class/Interface \(key) does not exist in repository.", error: true)
+            return
+        }
+        pushHistory()
+        se24InputName = obj.name
+        se24EditMode = edit
+        se24InObject = true
+        se24ActiveMethod = nil
+        se24TestMode = false
+        se24EditorText = obj.fullSource
+        setStatus("\(edit ? "Change" : "Display") \(obj.kind) \(obj.name).")
+    }
+
+    func openSe24Method(_ m: AbapMethod) {
+        pushHistory()
+        se24ActiveMethod = m.name
+        se24EditorText = m.code.isEmpty ? "* Interface declaration — no implementation body." : m.code
+        setStatus("Opened method \(se24InputName)=>\(m.name).")
+    }
+
+    func saveActiveSe24Edit() {
+        let key = se24InputName.uppercased()
+        guard var obj = model.oo[key] else { return }
+        if let mname = se24ActiveMethod, let idx = obj.methods.firstIndex(where: { $0.name == mname }) {
+            let oldCode = obj.methods[idx].code
+            obj.methods[idx].code = se24EditorText
+            if !oldCode.isEmpty {
+                obj.fullSource = obj.fullSource.replacingOccurrences(of: oldCode, with: se24EditorText)
+            }
+        } else {
+            obj.fullSource = se24EditorText
+        }
+        model.oo[key] = obj
+        if selectedRepoFullName.hasPrefix("local/"), let base = localRepoURL {
+            let target = base.appendingPathComponent(obj.filePath)
+            try? obj.fullSource.write(to: target, atomically: true, encoding: .utf8)
+            setStatus("Saved \(obj.filePath) directly to local filesystem.")
+        } else {
+            setStatus("Saved changes to \(obj.name) in workspace (ready for F8).")
+        }
+    }
+
+    func runSe24MethodF8() {
+        let key = se24InputName.uppercased()
+        guard let obj = model.oo[key],
+              let m = obj.methods.first(where: { $0.name == se24TestMethod }) else {
+            setStatus("Select a method to execute.", error: true)
+            return
+        }
+        let res = db.executeAbap(code: m.code, inputs: se24TestInputs)
+        se24ExecResult = res
+        setStatus(res.ok ? "Executed \(obj.name)=>\(m.name) natively in \(res.durationMs) ms (SQLite \(db.sqliteVersion))." : (res.error ?? "Execution error"), error: !res.ok)
+    }
+}
