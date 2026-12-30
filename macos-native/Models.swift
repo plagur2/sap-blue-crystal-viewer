@@ -6,6 +6,9 @@ enum SapTCode: String, CaseIterable {
     case se11 = "SE11"
     case se16n = "SE16N"
     case se38 = "SE38"
+    case se37 = "SE37"
+    case se91 = "SE91"
+    case se18 = "SE18"
     case se09 = "SE09"
     case se80 = "SE80"
 }
@@ -158,9 +161,47 @@ struct AbapExecResult {
     let error: String?
 }
 
+struct FunctionModule: Identifiable {
+    var id: String { name }
+    let name: String
+    let functionGroup: String
+    let description: String
+    let parameters: [AbapParam]
+    let exceptions: [String]
+    var code: String
+    let filePath: String
+}
+
+struct SapMessage: Identifiable, Hashable {
+    var id: String { number }
+    let number: String
+    let text: String
+}
+
+struct MessageClass: Identifiable {
+    var id: String { name }
+    let name: String
+    let description: String
+    let messages: [SapMessage]
+    let filePath: String
+}
+
+struct BadiEntry: Identifiable, Hashable {
+    var id: String { "\(kind)_\(name)" }
+    let name: String
+    let kind: String // DEF | IMP
+    let interfaceName: String
+    let implClass: String
+    let description: String
+    let filePath: String
+}
+
 struct SapRepositoryModel {
     var oo: [String: AbapObject] = [:]
     var ddic: [String: DdicObject] = [:]
+    var functions: [String: FunctionModule] = [:]
+    var messages: [String: MessageClass] = [:]
+    var badis: [BadiEntry] = []
     var fileMap: [String: String] = [:]
     var sandboxSeedJson: String? = nil
 }
