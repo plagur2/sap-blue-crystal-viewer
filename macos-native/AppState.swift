@@ -33,6 +33,12 @@ final class SapAppState: ObservableObject {
     @Published var se24TestMethod: String = ""
     @Published var se24TestInputs: [String: String] = [:]
     @Published var se24ExecResult: AbapExecResult? = nil
+    @Published var debuggerArmed: Bool = false
+    @Published var se24DebugActive: Bool = false
+    @Published var se24DebugStepIdx: Int = 0
+    @Published var se24Breakpoints: Set<Int> = []
+    @Published var se24UnitResults: [(method: String, passed: Bool, durationMs: Double, message: String)] = []
+    @Published var showUnitTestPanel: Bool = false
 
     // SE11 State (starts on authentic ABAP Dictionary: Initial Screen!)
     @Published var se11Radio: String = "TABL"
@@ -268,6 +274,11 @@ final class SapAppState: ObservableObject {
         let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if cmd.isEmpty { return }
         okCodeInput = ""
+        if cmd == "/H" {
+            debuggerArmed.toggle()
+            setStatus(debuggerArmed ? "Debugging switched on (/h) — next F8 opens the Native ABAP Debugger." : "Debugging switched off.")
+            return
+        }
         if cmd == "/N" {
             tcode = .easyAccess; se24InObject = false; se24ActiveMethod = nil; se24TestMode = false
             se11InObject = false; se16ShowResults = false; se38InObject = false; history.removeAll()
@@ -653,6 +664,34 @@ final class SapAppState: ObservableObject {
         }
         let res = db.executeAbap(code: m.code, inputs: se24TestInputs, model: model, currentClass: obj.name)
         se24ExecResult = res
-        setStatus(res.ok ? "Executed \(obj.name)=>\(m.name) natively in \(res.durationMs) ms (SQLite \(db.sqliteVersion))." : (res.error ?? "Execution error"), error: !res.ok)
+        if debuggerArmed {
+            se24DebugActive = true
+            se24DebugStepIdx = 0
+            debuggerArmed = false
+            setStatus("New ABAP Debugger (/h) stopped at step 1 of \(res.trace.count).")
+        } else {
+            setStatus(res.ok ? "Executed \(obj.name)=>\(m.name) natively in \(res.durationMs) ms (SQLite \(db.sqliteVersion))." : (res.error ?? "Execution error"), error: !res.ok)
+        }
+    }
+
+    func runAbapUnitTestsForActiveClass() {
+        let key = se24InputName.uppercased()
+        guard let obj = model.oo[key] else { return }
+        let testMethods = obj.methods.filter { m in
+            !m.code.isEmpty && (m.name.hasPrefix("TEST") || obj.name.contains("UNIT_TEST") || obj.fullSource.uppercased().contains("FOR TESTING"))
+        }
+        guard !testMethods.isEmpty else {
+            setStatus("No ABAP Unit test methods found in \(obj.name).", error: true)
+            return
+        }
+        var results: [(method: String, passed: Bool, durationMs: Double, message: String)] = []
+        for m in testMethods {
+            let res = db.executeAbap(code: m.code, inputs: [:], model: model, currentClass: obj.name)
+            results.append((m.name, res.ok, res.durationMs, res.ok ? "Passed (SY-SUBRC=\(res.sySubrc))" : (res.error ?? "Failed")))
+        }
+        se24UnitResults = results
+        showUnitTestPanel = true
+        let passed = results.filter(\.passed).count
+        setStatus("ABAP Unit (\(obj.name)): \(passed)/\(results.count) test(s) passed.", error: passed < results.count)
     }
 }

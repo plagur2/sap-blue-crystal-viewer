@@ -515,13 +515,50 @@ struct Se24View: View {
                         if let m = obj.methods.first(where: { !$0.code.isEmpty }) {
                             app.se24TestMethod = m.name
                             app.se24ExecResult = nil
+                            app.se24DebugActive = false
                             app.se24TestMode = true
                         }
                     }) {
                         Label("Test (F8)", systemImage: "play.circle")
                     }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                    Button(action: { app.runAbapUnitTestsForActiveClass() }) {
+                        Label("ABAP Unit", systemImage: "checkmark.seal")
+                    }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.showUnitTestPanel))
                     Spacer()
+                    if app.debuggerArmed {
+                        Text("/h ARMED").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundColor(.white)
+                            .padding(.horizontal, 6).padding(.vertical, 2).background(theme.red).cornerRadius(2)
+                    }
                     Text("Active").font(.system(size: 11.5, weight: .bold)).foregroundColor(theme.green)
+                }
+
+                if app.showUnitTestPanel && !app.se24UnitResults.isEmpty {
+                    VStack(spacing: 0) {
+                        HStack {
+                            let passCnt = app.se24UnitResults.filter(\.passed).count
+                            Text("ABAP Unit Results — \(passCnt)/\(app.se24UnitResults.count) Passed")
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundColor(passCnt == app.se24UnitResults.count ? theme.green : theme.red)
+                            Spacer()
+                            Button("Close") { app.showUnitTestPanel = false }
+                                .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 4).background(theme.zebra)
+                        .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                        ForEach(Array(app.se24UnitResults.enumerated()), id: \.offset) { idx, r in
+                            HStack(spacing: 8) {
+                                Image(systemName: r.passed ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                                    .foregroundColor(r.passed ? theme.green : theme.red)
+                                Text(r.method).font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundColor(theme.fg).frame(width: 240, alignment: .leading)
+                                Text(String(format: "%.2f ms", r.durationMs)).font(.system(size: 11, design: .monospaced)).foregroundColor(theme.muted).frame(width: 72, alignment: .trailing)
+                                Text(r.message).font(.system(size: 11.5, design: .monospaced)).foregroundColor(r.passed ? theme.muted : theme.red)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                        }
+                    }
+                    .overlay(Rectangle().stroke(theme.border, lineWidth: 1))
                 }
 
                 HStack(spacing: 14) {
@@ -1030,13 +1067,18 @@ struct Se24View: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
-                    Button(action: { app.se24TestMode = false }) { Label("Back", systemImage: "arrow.left") }
+                    Button(action: { app.se24TestMode = false; app.se24DebugActive = false }) { Label("Back", systemImage: "arrow.left") }
                         .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
                     Picker("Method", selection: $app.se24TestMethod) {
                         ForEach(runnable) { m in Text(m.name).tag(m.name) }
-                    }.frame(width: 320)
-                    Button(action: { app.runSe24MethodF8() }) { Label("Execute (F8)", systemImage: "play.fill") }
+                    }.frame(width: 300)
+                    Button(action: { app.se24DebugActive = false; app.runSe24MethodF8() }) { Label("Execute (F8)", systemImage: "play.fill") }
                         .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                    Button(action: {
+                        app.debuggerArmed = true
+                        app.runSe24MethodF8()
+                    }) { Label("Debug (/h)", systemImage: "ladybug.fill") }
+                        .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.se24DebugActive))
                     Spacer()
                 }
                 if let m = curM {
@@ -1088,6 +1130,100 @@ struct Se24View: View {
                             Text("Native SQLite 3 Trace (\(res.sqlTrace.count))").font(.system(size: 12, weight: .bold)).foregroundColor(theme.fg)
                             ForEach(res.sqlTrace, id: \.self) { q in
                                 Text(q).font(.system(size: 11.5, design: .monospaced)).foregroundColor(theme.link)
+                            }
+                        }
+
+                        // INTERACTIVE NEW ABAP DEBUGGER (/h) PANEL
+                        if app.se24DebugActive && !res.trace.isEmpty {
+                            let idx = min(max(0, app.se24DebugStepIdx), res.trace.count - 1)
+                            let curStep = res.trace[idx]
+                            let srcLines = (curM?.code ?? "").components(separatedBy: .newlines)
+                            VStack(spacing: 0) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "ladybug.fill").foregroundColor(theme.red)
+                                    Text("New ABAP Debugger (/h)")
+                                        .font(.system(size: 12, weight: .bold)).foregroundColor(theme.fg)
+                                    Divider().frame(height: 16)
+                                    Button("F5 Step") {
+                                        if app.se24DebugStepIdx + 1 < res.trace.count { app.se24DebugStepIdx += 1 }
+                                    }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                                        .disabled(idx + 1 >= res.trace.count)
+                                    Button("Prev") {
+                                        if app.se24DebugStepIdx > 0 { app.se24DebugStepIdx -= 1 }
+                                    }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                                        .disabled(idx == 0)
+                                    Button("F8 Continue") {
+                                        if let bpNext = ((idx + 1)..<res.trace.count).first(where: { app.se24Breakpoints.contains(res.trace[$0].line) }) {
+                                            app.se24DebugStepIdx = bpNext
+                                        } else {
+                                            app.se24DebugStepIdx = res.trace.count - 1
+                                        }
+                                    }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                                    Button("Reset") { app.se24DebugStepIdx = 0 }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                                    Spacer()
+                                    Text("Step \(idx + 1)/\(res.trace.count) · Line \(curStep.line) · SY-SUBRC=\(curStep.sySubrc) · SY-TABIX=\(curStep.syTabix)")
+                                        .font(.system(size: 11, design: .monospaced)).foregroundColor(theme.link)
+                                }
+                                .padding(8).background(theme.shellMid)
+                                .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+
+                                HSplitView {
+                                    // Source Code with Clickable Breakpoint Gutter + Active Execution Line
+                                    ScrollView {
+                                        VStack(alignment: .leading, spacing: 0) {
+                                            ForEach(Array(srcLines.enumerated()), id: \.offset) { lIdx, lineText in
+                                                let lineNo = lIdx + 1
+                                                let isCurrent = curStep.line == lineNo
+                                                let hasBp = app.se24Breakpoints.contains(lineNo)
+                                                HStack(spacing: 4) {
+                                                    Button(action: {
+                                                        if hasBp { app.se24Breakpoints.remove(lineNo) } else { app.se24Breakpoints.insert(lineNo) }
+                                                    }) {
+                                                        Image(systemName: hasBp ? "circle.fill" : (isCurrent ? "arrowtriangle.right.fill" : "circle"))
+                                                            .font(.system(size: 8))
+                                                            .foregroundColor(hasBp ? theme.red : (isCurrent ? theme.amber : theme.gridLine))
+                                                            .frame(width: 16)
+                                                    }.buttonStyle(.plain)
+                                                    Text("\(lineNo)").font(.system(size: 10.5, design: .monospaced)).foregroundColor(theme.muted).frame(width: 28, alignment: .trailing)
+                                                    Text(lineText).font(.system(size: 11.5, design: .monospaced)).foregroundColor(theme.fg)
+                                                    Spacer()
+                                                }
+                                                .padding(.horizontal, 4).padding(.vertical, 2)
+                                                .background(isCurrent ? theme.amber.opacity(0.24) : Color.clear)
+                                            }
+                                        }
+                                    }
+                                    .frame(minWidth: 360, minHeight: 220, maxHeight: 320).background(theme.inputBg)
+
+                                    // Live Variables & Locals Inspector
+                                    VStack(spacing: 0) {
+                                        SapTableHeader(columns: [("Variable", 150, .leading), ("Value", 220, .leading)], theme: theme)
+                                        ScrollView {
+                                            VStack(spacing: 0) {
+                                                let sortedVars = curStep.locals.keys.sorted()
+                                                ForEach(Array(sortedVars.enumerated()), id: \.element) { vIdx, k in
+                                                    HStack(spacing: 0) {
+                                                        SapRowSelector(selected: false, theme: theme)
+                                                        SapCell(text: k, width: 150, theme: theme, bold: true, color: theme.link)
+                                                        SapCell(text: curStep.locals[k] ?? "", width: 220, theme: theme)
+                                                        Spacer(minLength: 0)
+                                                    }.background(vIdx % 2 == 0 ? theme.card : theme.zebra)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .frame(minWidth: 280, minHeight: 220, maxHeight: 320).background(theme.card)
+                                }
+                            }
+                            .overlay(Rectangle().stroke(theme.border, lineWidth: 1))
+                        }
+
+                        // Internal Tables Summary
+                        if !res.tables.isEmpty {
+                            Text("Internal Tables (\(res.tables.count))").font(.system(size: 12, weight: .bold)).foregroundColor(theme.fg)
+                            ForEach(res.tables.keys.sorted(), id: \.self) { tname in
+                                let trows = res.tables[tname] ?? []
+                                Text("\(tname): \(trows.count) row(s)").font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundColor(theme.link)
                             }
                         }
                     }

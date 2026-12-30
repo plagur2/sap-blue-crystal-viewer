@@ -524,6 +524,15 @@ final class NativeSqliteEngine {
                     return
                 }
 
+                // CL_ABAP_UNIT_ASSERT=>ASSERT_* (Native ABAP Unit support)
+                if up.contains("CL_ABAP_UNIT_ASSERT=>") {
+                    if let assertErr = evalAbapUnitAssert(s, eval: evalExpr) {
+                        thrownError = assertErr
+                        return
+                    }
+                    i += 1; continue
+                }
+
                 // WRITE
                 if up.hasPrefix("WRITE") {
                     let body = String(s.dropFirst(5)).trimmingCharacters(in: CharacterSet(charactersIn: " :"))
@@ -685,6 +694,39 @@ final class NativeSqliteEngine {
             syDbcnt: syDbcnt,
             error: thrownError
         )
+    }
+
+    private func evalAbapUnitAssert(_ stmt: String, eval: (String) -> String) -> String? {
+        let up = stmt.uppercased()
+        func extractParam(_ name: String) -> String? {
+            guard let r = up.range(of: "\(name)\\s*=\\s*([^\\)\\n]+)", options: .regularExpression) else { return nil }
+            var val = String(stmt[r])
+            if let eq = val.firstIndex(of: "=") { val = String(val[val.index(after: eq)...]) }
+            for stop in [" EXP =", " ACT =", " MSG =", " QUIT =", " LEVEL ="] {
+                if let sr = val.uppercased().range(of: stop) { val = String(val[..<sr.lowerBound]) }
+            }
+            return eval(val.trimmingCharacters(in: CharacterSet(charactersIn: " \t)")))
+        }
+        if up.contains("ASSERT_EQUALS") {
+            let act = extractParam("ACT") ?? ""
+            let exp = extractParam("EXP") ?? ""
+            if act != exp { return "ASSERT_EQUALS failed: expected '\(exp)', actual '\(act)'" }
+        } else if up.contains("ASSERT_TRUE") {
+            let act = extractParam("ACT") ?? ""
+            if act.isEmpty || act == "0" { return "ASSERT_TRUE failed: actual value was false/initial" }
+        } else if up.contains("ASSERT_FALSE") {
+            let act = extractParam("ACT") ?? ""
+            if !act.isEmpty && act != "0" { return "ASSERT_FALSE failed: actual value was '\(act)'" }
+        } else if up.contains("ASSERT_INITIAL") {
+            let act = extractParam("ACT") ?? ""
+            if !act.isEmpty && act != "0" && act != "[0 rows]" { return "ASSERT_INITIAL failed: actual value was '\(act)'" }
+        } else if up.contains("ASSERT_NOT_INITIAL") {
+            let act = extractParam("ACT") ?? ""
+            if act.isEmpty || act == "0" || act == "[0 rows]" { return "ASSERT_NOT_INITIAL failed: actual value was initial" }
+        } else if up.contains("=>FAIL") {
+            return "ABAP Unit FAIL: \(extractParam("MSG") ?? "Assertion failed")"
+        }
+        return nil
     }
 
     private func stripInlineComment(_ line: String) -> String {
