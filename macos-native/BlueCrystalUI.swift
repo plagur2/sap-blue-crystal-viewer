@@ -123,6 +123,7 @@ struct SapRowSelector: View {
 
 struct SapRootView: View {
     @ObservedObject var app: SapAppState
+    @FocusState private var okCodeFocused: Bool
 
     var theme: SapTheme { SapTheme(dark: app.isDarkMode) }
 
@@ -149,7 +150,9 @@ struct SapRootView: View {
                             .padding(.horizontal, 6)
                             .frame(width: 148, height: 22)
                             .background(theme.inputBg)
+                            .focused($okCodeFocused)
                             .onSubmit { app.executeOkCode(app.okCodeInput) }
+                            .onChange(of: app.focusOkCodeTick) { _, _ in okCodeFocused = true }
                     }
                     .overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border, lineWidth: 1))
 
@@ -1103,7 +1106,7 @@ struct Se11View: View {
             se11InitialScreen
         } else if let d = app.model.ddic[app.se11InputName.uppercased()] {
             se11ObjectDetailScreen(d)
-                .onChange(of: d.name) { _ in activeTab = defaultTab(for: d.kind) }
+                .onChange(of: d.name) { _, _ in activeTab = defaultTab(for: d.kind) }
                 .onAppear {
                     if !tabsFor(d).contains(activeTab) { activeTab = defaultTab(for: d.kind) }
                 }
