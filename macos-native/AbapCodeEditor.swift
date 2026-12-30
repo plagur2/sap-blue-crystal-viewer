@@ -11,7 +11,7 @@ final class SapAbapTextView: NSTextView {
             let ns = string as NSString
             if idx < ns.length {
                 let isIdent: (unichar) -> Bool = { c in
-                    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 47 || c == 126
+                    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 47 || c == 126 || c == 60 || c == 62
                 }
                 var start = idx
                 var end = idx
@@ -45,6 +45,8 @@ struct NativeAbapEditor: NSViewRepresentable {
     @Binding var text: String
     var isEditable: Bool
     var isDarkMode: Bool = false
+    var jumpToLine: Int? = nil
+    var jumpTick: Int = 0
     var onDoubleClickSymbol: ((String, String) -> Void)? = nil
 
     static let keywords: Set<String> = [
@@ -105,6 +107,27 @@ struct NativeAbapEditor: NSViewRepresentable {
             applyThemeAndHighlighting(to: tv, source: text)
             let clamped = NSRange(location: min(sel.location, (text as NSString).length), length: 0)
             tv.setSelectedRange(clamped)
+        }
+        if let targetLine = jumpToLine, targetLine > 0, context.coordinator.lastJumpTick != jumpTick {
+            context.coordinator.lastJumpTick = jumpTick
+            scrollAndSelectLine(targetLine, in: tv)
+        }
+    }
+
+    private func scrollAndSelectLine(_ targetLine: Int, in tv: NSTextView) {
+        let ns = tv.string as NSString
+        var pos = 0
+        var curLine = 1
+        while pos < ns.length && curLine < targetLine {
+            let r = ns.lineRange(for: NSRange(location: pos, length: 0))
+            pos = NSMaxRange(r)
+            curLine += 1
+        }
+        if pos <= ns.length {
+            let lineRange = ns.lineRange(for: NSRange(location: min(pos, max(0, ns.length - 1)), length: 0))
+            tv.setSelectedRange(lineRange)
+            tv.scrollRangeToVisible(lineRange)
+            tv.showFindIndicator(for: lineRange)
         }
     }
 
@@ -195,6 +218,7 @@ struct NativeAbapEditor: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: NativeAbapEditor
         var lastDarkMode: Bool
+        var lastJumpTick: Int = -1
         init(_ parent: NativeAbapEditor) {
             self.parent = parent
             self.lastDarkMode = parent.isDarkMode

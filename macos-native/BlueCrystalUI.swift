@@ -929,7 +929,7 @@ struct Se24View: View {
                         Spacer()
                     }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(theme.card)
                 } else {
-                    NativeAbapEditor(text: $app.se24EditorText, isEditable: app.se24EditMode, isDarkMode: app.isDarkMode, onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) })
+                    NativeAbapEditor(text: $app.se24EditorText, isEditable: app.se24EditMode, isDarkMode: app.isDarkMode, jumpToLine: app.editorJumpLine, jumpTick: app.editorJumpTick, onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) })
                 }
             }
         }
@@ -1065,7 +1065,7 @@ struct Se24View: View {
                 }
             }
 
-            NativeAbapEditor(text: $app.se24EditorText, isEditable: app.se24EditMode, isDarkMode: app.isDarkMode, onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) })
+            NativeAbapEditor(text: $app.se24EditorText, isEditable: app.se24EditMode, isDarkMode: app.isDarkMode, jumpToLine: app.editorJumpLine, jumpTick: app.editorJumpTick, onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) })
         }
     }
 
@@ -2172,7 +2172,7 @@ struct Se38View: View {
                         .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
                     Spacer()
                 }.padding(8).background(LinearGradient(colors: [theme.headerTop, theme.headerBot], startPoint: .top, endPoint: .bottom))
-                NativeAbapEditor(text: $app.se38EditorText, isEditable: app.se38EditMode, isDarkMode: app.isDarkMode, onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) })
+                NativeAbapEditor(text: $app.se38EditorText, isEditable: app.se38EditMode, isDarkMode: app.isDarkMode, jumpToLine: app.editorJumpLine, jumpTick: app.editorJumpTick, onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) })
                 if let r = app.se38ExecResult, !r.writeOutput.isEmpty {
                     Text(r.writeOutput.joined(separator: "\n")).font(.system(size: 12, design: .monospaced)).foregroundColor(theme.fg)
                         .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(theme.card)
@@ -2679,7 +2679,7 @@ struct Se37View: View {
                         .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
 
                     if app.se37Tab == "Source Code" {
-                        NativeAbapEditor(text: $app.se37EditorText, isEditable: app.se37EditMode, isDarkMode: app.isDarkMode, onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) })
+                        NativeAbapEditor(text: $app.se37EditorText, isEditable: app.se37EditMode, isDarkMode: app.isDarkMode, jumpToLine: app.editorJumpLine, jumpTick: app.editorJumpTick, onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) })
                     } else if app.se37Tab == "Exceptions" {
                         VStack(spacing: 0) {
                             SapTableHeader(columns: [("Exception", 260, .leading)], theme: theme)
