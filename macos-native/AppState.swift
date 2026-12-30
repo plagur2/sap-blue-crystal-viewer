@@ -59,6 +59,8 @@ final class SapAppState: ObservableObject {
 
     // SE80 State
     @Published var se80Filter: String = ""
+    @Published var se80DetailPane: String = "SE24" // SE24 | SE11 | SE38
+    @Published var se80SelectedNode: String = ""
 
     // Navigation history for F3 Back (full object context)
     struct NavSnapshot {
