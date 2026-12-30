@@ -26,6 +26,8 @@ final class SapAppState: ObservableObject {
     @Published var se24MethodSubView: String = "list" // list | params | exceptions
     @Published var se24ShowSignature: Bool = true
     @Published var se24EditorText: String = ""
+    @Published var editorJumpLine: Int? = nil
+    @Published var editorJumpTick: Int = 0
     @Published var whereUsedSymbol: String = ""
     @Published var whereUsedHits: [WhereUsedHit] = []
     @Published var showWhereUsedPanel: Bool = false
@@ -536,6 +538,20 @@ final class SapAppState: ObservableObject {
             return
         }
 
+        // 4b. SE37 Function Module or SE91 Message Class
+        if let fm = model.functions[sym] {
+            pushHistory()
+            tcode = .se37; se37InputName = fm.name; se37EditorText = fm.code; se37InObject = true; se37TestMode = false
+            setStatus("Opened Function Module \(fm.name) in SE37.")
+            return
+        }
+        if let mc = model.messages[sym] {
+            pushHistory()
+            tcode = .se91; se91InputName = mc.name; se91InObject = true
+            setStatus("Opened Message Class \(mc.name) in SE91.")
+            return
+        }
+
         // 5. Method on any class in repository (e.g. `lo_client->get_pull_request( )`)
         for obj in model.oo.values.sorted(by: { $0.name < $1.name }) {
             if let m = obj.methods.first(where: { $0.name == sym || $0.name.hasSuffix("~" + sym) }) {
@@ -556,7 +572,92 @@ final class SapAppState: ObservableObject {
             return
         }
 
-        setStatus("No repository definition found for \"\(sym)\".")
+        // 7. LOCAL OBJECT NAVIGATION (local variables, DATA(...), FIELD-SYMBOLS, TYPES, CONSTANTS, FORM, local classes/methods, parameters)
+        // 7a. Check current active editor text first (method body / report / FM)
+        let activeCode: String = {
+            switch tcode {
+            case .se38: return se38EditorText
+            case .se37: return se37EditorText
+            default: return se24EditorText
+            }
+        }()
+        if let lineNo = findLocalDeclarationLine(symbol: sym, in: activeCode) {
+            jumpEditor(to: lineNo)
+            setStatus("Navigated to local definition of \(sym) at line \(lineNo).")
+            return
+        }
+
+        // 7b. Check parameters of the currently open SE24 method
+        if tcode == .se24 || (tcode == .se80 && se80DetailPane == "SE24"),
+           let curObj = model.oo[se24InputName.uppercased()],
+           let mname = se24ActiveMethod,
+           let curM = curObj.methods.first(where: { $0.name == mname }),
+           let param = curM.parameters.first(where: { $0.name == sym }) {
+            se24ShowSignature = true
+            setStatus("Local Parameter \(param.name): \(param.kind) \(param.typing) \(param.typeName) (shown in Signature).")
+            return
+        }
+
+        // 7c. Check full source of current SE24 class (local TYPES, CONSTANTS, DATA, local CLASS/METHOD in class definition)
+        if (tcode == .se24 || (tcode == .se80 && se80DetailPane == "SE24")),
+           let curObj = model.oo[se24InputName.uppercased()],
+           let lineNo = findLocalDeclarationLine(symbol: sym, in: curObj.fullSource) {
+            pushHistory()
+            se24ActiveMethod = nil
+            se24Tab = "Source Code"
+            se24EditorText = curObj.fullSource
+            jumpEditor(to: lineNo)
+            setStatus("Navigated to local definition of \(sym) in \(curObj.name) at line \(lineNo).")
+            return
+        }
+
+        // 7d. Check companion local include files (.clas.locals_def.abap / .clas.locals_imp.abap)
+        if (tcode == .se24 || (tcode == .se80 && se80DetailPane == "SE24")),
+           let curObj = model.oo[se24InputName.uppercased()] {
+            let basePrefix = curObj.filePath.replacingOccurrences(of: ".clas.abap", with: ".clas.locals_")
+            for (path, content) in model.fileMap where path.hasPrefix(basePrefix) {
+                if let lineNo = findLocalDeclarationLine(symbol: sym, in: content) {
+                    pushHistory()
+                    se24ActiveMethod = nil
+                    se24Tab = "Source Code"
+                    se24EditorText = content
+                    jumpEditor(to: lineNo)
+                    setStatus("Navigated to \(sym) in \(URL(fileURLWithPath: path).lastPathComponent) at line \(lineNo).")
+                    return
+                }
+            }
+        }
+
+        setStatus("No repository or local definition found for \"\(sym)\".")
+    }
+
+    private func jumpEditor(to line: Int) {
+        editorJumpLine = line
+        editorJumpTick += 1
+    }
+
+    private func findLocalDeclarationLine(symbol sym: String, in source: String) -> Int? {
+        let esc = NSRegularExpression.escapedPattern(for: sym)
+        let patterns = [
+            "(?i)^\\s*(?:CLASS-)?(?:DATA|CONSTANTS|TYPES|STATICS|PARAMETERS|SELECT-OPTIONS|FIELD-SYMBOLS)\\b[:\\s]+(?:BEGIN\\s+OF\\s+)?" + esc + "\\b",
+            "(?i)\\b(?:DATA|FINAL|FIELD-SYMBOL)\\(\\s*" + esc + "\\s*\\)",
+            "(?i)^\\s*" + esc + "\\s+(?:TYPE|LIKE|VALUE)\\b",
+            "(?i)^\\s*(?:CLASS|INTERFACE|FORM|METHOD)\\s+" + esc + "\\b",
+            "(?i)^\\s*(?:CLASS-)?METHODS\\s+" + esc + "\\b",
+        ]
+        let lines = source.components(separatedBy: .newlines)
+        for pat in patterns {
+            guard let rx = try? NSRegularExpression(pattern: pat) else { continue }
+            for (idx, line) in lines.enumerated() {
+                let t = line.trimmingCharacters(in: .whitespaces)
+                if t.hasPrefix("*") || t.hasPrefix("\"") { continue }
+                let ns = line as NSString
+                if rx.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) != nil {
+                    return idx + 1
+                }
+            }
+        }
+        return nil
     }
 
     func runWhereUsed(symbol: String) {
