@@ -7,6 +7,7 @@ final class SapAppState: ObservableObject {
     @Published var tcode: SapTCode = .se24
     @Published var isDarkMode: Bool = (NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
     @Published var okCodeInput: String = ""
+    @Published var focusOkCodeTick: Int = 0
     @Published var statusText: String = "Initializing SAP Logon 800 Native..."
     @Published var statusIsError: Bool = false
 
@@ -59,14 +60,20 @@ final class SapAppState: ObservableObject {
     // SE80 State
     @Published var se80Filter: String = ""
 
-    // Navigation history for F3 Back
+    // Navigation history for F3 Back (full object context)
     struct NavSnapshot {
         let tcode: SapTCode
+        let se24InputName: String
         let se24InObject: Bool
+        let se24Tab: String
         let se24ActiveMethod: String?
+        let se24EditorText: String
         let se24TestMode: Bool
+        let se11InputName: String
         let se11InObject: Bool
+        let se16TableName: String
         let se16ShowResults: Bool
+        let se38InputName: String
         let se38InObject: Bool
     }
     @Published var history: [NavSnapshot] = []
@@ -123,20 +130,37 @@ final class SapAppState: ObservableObject {
 
     func pushHistory() {
         history.append(NavSnapshot(
-            tcode: tcode, se24InObject: se24InObject, se24ActiveMethod: se24ActiveMethod,
-            se24TestMode: se24TestMode, se11InObject: se11InObject, se16ShowResults: se16ShowResults, se38InObject: se38InObject
+            tcode: tcode,
+            se24InputName: se24InputName,
+            se24InObject: se24InObject,
+            se24Tab: se24Tab,
+            se24ActiveMethod: se24ActiveMethod,
+            se24EditorText: se24EditorText,
+            se24TestMode: se24TestMode,
+            se11InputName: se11InputName,
+            se11InObject: se11InObject,
+            se16TableName: se16TableName,
+            se16ShowResults: se16ShowResults,
+            se38InputName: se38InputName,
+            se38InObject: se38InObject
         ))
-        if history.count > 40 { history.removeFirst() }
+        if history.count > 60 { history.removeFirst() }
     }
 
     func goBack() {
         if let prev = history.popLast() {
             tcode = prev.tcode
+            se24InputName = prev.se24InputName
             se24InObject = prev.se24InObject
+            se24Tab = prev.se24Tab
             se24ActiveMethod = prev.se24ActiveMethod
+            se24EditorText = prev.se24EditorText
             se24TestMode = prev.se24TestMode
+            se11InputName = prev.se11InputName
             se11InObject = prev.se11InObject
+            se16TableName = prev.se16TableName
             se16ShowResults = prev.se16ShowResults
+            se38InputName = prev.se38InputName
             se38InObject = prev.se38InObject
             setStatus("Returned to \(screenTitle).")
             return
@@ -155,6 +179,41 @@ final class SapAppState: ObservableObject {
             se38InObject = false
         } else {
             tcode = .easyAccess
+        }
+    }
+
+    /// Trigger authentic SAP F8 (Execute / Test) for the current screen
+    func triggerExecuteF8() {
+        switch tcode {
+        case .se24:
+            if se24TestMode {
+                runSe24MethodF8()
+            } else if se24InObject, let obj = model.oo[se24InputName.uppercased()] {
+                if let activeM = se24ActiveMethod {
+                    se24TestMethod = activeM
+                    se24ExecResult = nil
+                    se24TestMode = true
+                } else if let selM = obj.methods.first(where: { $0.name == se24SelectedMethod && !$0.code.isEmpty }) ?? obj.methods.first(where: { !$0.code.isEmpty }) {
+                    se24TestMethod = selM.name
+                    se24ExecResult = nil
+                    se24TestMode = true
+                }
+            }
+        case .se38:
+            if se38InObject {
+                se38ExecResult = db.executeAbap(code: se38EditorText, inputs: [:])
+                setStatus("Executed report \(se38InputName.uppercased()) (F8).")
+            }
+        case .se16n:
+            if !se16TableName.isEmpty {
+                let limit = Int(se16MaxHits) ?? 500
+                let res = db.executeSql("SELECT * FROM \"\(se16TableName)\" LIMIT \(limit)")
+                se16SqlResult = res
+                se16ShowResults = true
+                setStatus(res.message, error: res.error != nil)
+            }
+        default:
+            break
         }
     }
 
