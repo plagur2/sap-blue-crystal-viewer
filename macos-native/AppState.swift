@@ -57,6 +57,23 @@ final class SapAppState: ObservableObject {
     @Published var se38EditorText: String = ""
     @Published var se38ExecResult: AbapExecResult? = nil
 
+    // SE37 State
+    @Published var se37InputName: String = ""
+    @Published var se37InObject: Bool = false
+    @Published var se37Tab: String = "Source Code"
+    @Published var se37EditMode: Bool = false
+    @Published var se37EditorText: String = ""
+    @Published var se37TestMode: Bool = false
+    @Published var se37TestInputs: [String: String] = [:]
+    @Published var se37ExecResult: AbapExecResult? = nil
+
+    // SE91 State
+    @Published var se91InputName: String = ""
+    @Published var se91InObject: Bool = false
+
+    // SE18 / SE19 State
+    @Published var se18Tab: String = "Implementations" // Definitions | Implementations
+
     // SE80 State
     @Published var se80Filter: String = ""
     @Published var se80DetailPane: String = "SE24" // SE24 | SE11 | SE38
@@ -125,6 +142,15 @@ final class SapAppState: ObservableObject {
         case .se38:
             if se38InObject { return "ABAP Editor: \(se38EditMode ? "Change" : "Display") Report \(se38InputName.uppercased())" }
             return "ABAP Editor: Initial Screen"
+        case .se37:
+            if se37TestMode { return "Test Function Module: \(se37InputName.uppercased())" }
+            if se37InObject { return "Function Builder: Display \(se37InputName.uppercased())" }
+            return "Function Builder: Initial Screen"
+        case .se91:
+            if se91InObject { return "Message Maintenance: Display Messages (\(se91InputName.uppercased()))" }
+            return "Message Maintenance: Initial Screen"
+        case .se18:
+            return se18Tab == "Definitions" ? "BAdI Builder: Definitions (SE18)" : "BAdI Builder: Implementations (SE19)"
         case .se09: return "Transport Organizer"
         case .se80: return "Object Navigator"
         }
@@ -179,6 +205,12 @@ final class SapAppState: ObservableObject {
             se16ShowResults = false
         } else if tcode == .se38 && se38InObject {
             se38InObject = false
+        } else if tcode == .se37 {
+            if se37TestMode { se37TestMode = false }
+            else if se37InObject { se37InObject = false }
+            else { tcode = .easyAccess }
+        } else if tcode == .se91 && se91InObject {
+            se91InObject = false
         } else {
             tcode = .easyAccess
         }
@@ -205,6 +237,14 @@ final class SapAppState: ObservableObject {
             if se38InObject {
                 se38ExecResult = db.executeAbap(code: se38EditorText, inputs: [:])
                 setStatus("Executed report \(se38InputName.uppercased()) (F8).")
+            }
+        case .se37:
+            if se37TestMode {
+                se37ExecResult = db.executeAbap(code: se37EditorText, inputs: se37TestInputs)
+                setStatus("Executed Function Module \(se37InputName.uppercased()) (F8).")
+            } else if se37InObject {
+                se37ExecResult = nil
+                se37TestMode = true
             }
         case .se16n:
             if !se16TableName.isEmpty {
@@ -235,14 +275,23 @@ final class SapAppState: ObservableObject {
             return
         }
         let target = cmd.hasPrefix("/N") || cmd.hasPrefix("/O") ? String(cmd.dropFirst(2)) : cmd
+        if target == "SE19" {
+            pushHistory()
+            tcode = .se18
+            se18Tab = "Implementations"
+            setStatus("Started transaction SE19 (BAdI Implementations).")
+            return
+        }
         if let tx = SapTCode(rawValue: target) {
             pushHistory()
             tcode = tx
+            if tx == .se18 { se18Tab = "Definitions" }
             se24InObject = false; se24ActiveMethod = nil; se24TestMode = false
             se11InObject = false; se16ShowResults = false; se38InObject = false
+            se37InObject = false; se37TestMode = false; se91InObject = false
             setStatus("Started transaction \(tx.rawValue).")
         } else {
-            setStatus("Transaction \(target) does not exist. Try SE24, SE11, SE16N, SE38, SE09, SE80, or /n.", error: true)
+            setStatus("Transaction \(target) does not exist. Try SE24, SE11, SE16N, SE38, SE37, SE91, SE18, SE19, SE09, SE80, or /n.", error: true)
         }
     }
 
@@ -271,7 +320,9 @@ final class SapAppState: ObservableObject {
         }
         let progs = parsed.oo.values.filter { $0.kind == "PROG" }.map(\.name).sorted()
         se38InputName = progs.first ?? ""
-        setStatus("Connected to \(label): \(parsed.oo.count) OO, \(parsed.ddic.count) DDIC, \(seedCount) SQLite tables (SQLite \(db.sqliteVersion)).")
+        se37InputName = parsed.functions.keys.sorted().first ?? ""
+        se91InputName = parsed.messages.keys.sorted().first ?? ""
+        setStatus("Connected to \(label): \(parsed.oo.count) OO, \(parsed.ddic.count) DDIC, \(parsed.functions.count) FMs, \(parsed.badis.count) BAdIs, \(seedCount) SQLite tables (SQLite \(db.sqliteVersion)).")
     }
 
     func selectRepo(_ fullName: String) {

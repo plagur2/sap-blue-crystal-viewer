@@ -171,6 +171,9 @@ struct SapRootView: View {
                     Button("SE11") { app.executeOkCode("/nSE11") }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.tcode == .se11))
                     Button("SE16N") { app.executeOkCode("/nSE16N") }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.tcode == .se16n))
                     Button("SE38") { app.executeOkCode("/nSE38") }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.tcode == .se38))
+                    Button("SE37") { app.executeOkCode("/nSE37") }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.tcode == .se37))
+                    Button("SE18") { app.executeOkCode("/nSE18") }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.tcode == .se18))
+                    Button("SE91") { app.executeOkCode("/nSE91") }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.tcode == .se91))
                     Button("SE09") { app.executeOkCode("/nSE09") }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.tcode == .se09))
                     Button("SE80") { app.executeOkCode("/nSE80") }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.tcode == .se80))
 
@@ -238,6 +241,9 @@ struct SapRootView: View {
                     case .se11: Se11View(app: app, theme: theme)
                     case .se16n: Se16nView(app: app, theme: theme)
                     case .se38: Se38View(app: app, theme: theme)
+                    case .se37: Se37View(app: app, theme: theme)
+                    case .se91: Se91View(app: app, theme: theme)
+                    case .se18: Se18View(app: app, theme: theme)
                     case .se09: Se09View(app: app, theme: theme)
                     case .se80: Se80View(app: app, theme: theme)
                     }
@@ -2332,6 +2338,368 @@ struct Se80View: View {
     }
 }
 
+/* =====================================================================
+   SE37 (FUNCTION BUILDER) / SE91 (MESSAGE MAINTENANCE) / SE18-19 (BADI)
+   ===================================================================== */
+struct Se37View: View {
+    @ObservedObject var app: SapAppState
+    let theme: SapTheme
+
+    var allFms: [String] { app.model.functions.keys.sorted() }
+
+    var body: some View {
+        if !app.se37InObject {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Function Builder: Initial Screen").font(.system(size: 13, weight: .bold)).foregroundColor(theme.link)
+                    Divider()
+                    HStack(spacing: 10) {
+                        Text("Function Module").font(.system(size: 12.5, weight: .medium)).foregroundColor(theme.fg).frame(width: 120, alignment: .leading)
+                        TextField("Z_MY_FUNCTION_MODULE", text: $app.se37InputName)
+                            .textFieldStyle(.plain).font(.system(size: 12.5, weight: .semibold, design: .monospaced)).foregroundColor(theme.fg)
+                            .padding(.horizontal, 7).padding(.vertical, 5).frame(width: 300)
+                            .background(theme.inputBg).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+                            .onSubmit { openFm(edit: false) }
+                        Menu("F4") { ForEach(allFms, id: \.self) { nm in Button(nm) { app.se37InputName = nm } } }.frame(width: 55)
+                    }
+                    HStack(spacing: 8) {
+                        Spacer().frame(width: 120)
+                        Button(action: { openFm(edit: false) }) { Label("Display", systemImage: "eyeglasses") }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                        Button(action: { openFm(edit: true) }) { Label("Change", systemImage: "pencil") }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                        Button(action: {
+                            openFm(edit: false)
+                            if app.se37InObject { app.se37TestMode = true; app.se37ExecResult = nil }
+                        }) { Label("Test (F8)", systemImage: "play.circle") }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                    }.padding(.top, 4)
+                }
+                .padding(16).frame(maxWidth: 640, alignment: .leading)
+                .background(theme.card).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text("Repository Function Modules (\(allFms.count))")
+                            .font(.system(size: 11.5, weight: .bold)).foregroundColor(theme.fg)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(LinearGradient(colors: [theme.shellTop, theme.shellMid], startPoint: .top, endPoint: .bottom))
+                    .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+
+                    SapTableHeader(columns: [
+                        ("Function Module", 260, .leading),
+                        ("Function Group", 160, .leading),
+                        ("Params", 72, .trailing),
+                        ("Description", 380, .leading),
+                    ], theme: theme)
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            if allFms.isEmpty {
+                                Text("No .fugr.*.abap Function Modules found in this repository.").font(.system(size: 12)).foregroundColor(theme.muted).padding(16)
+                            } else {
+                                ForEach(Array(allFms.enumerated()), id: \.element) { idx, nm in
+                                    let fm = app.model.functions[nm]!
+                                    HStack(spacing: 0) {
+                                        SapRowSelector(selected: app.se37InputName.uppercased() == nm, theme: theme)
+                                        SapCell(text: fm.name, width: 260, theme: theme, bold: true, color: theme.link)
+                                        SapCell(text: fm.functionGroup, width: 160, theme: theme)
+                                        SapCell(text: "\(fm.parameters.count)", width: 72, theme: theme, align: .trailing)
+                                        SapCell(text: fm.description, width: 380, theme: theme, mono: false, color: theme.muted)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                                    .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture(count: 2) { app.se37InputName = nm; openFm(edit: false) }
+                                    .onTapGesture { app.se37InputName = nm }
+                                }
+                            }
+                        }
+                    }.background(theme.card)
+                }.overlay(Rectangle().stroke(theme.border, lineWidth: 1))
+            }.padding(14)
+        } else if let fm = app.model.functions[app.se37InputName.uppercased()] {
+            if app.se37TestMode {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Button(action: { app.se37TestMode = false }) { Label("Back", systemImage: "arrow.left") }
+                                .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                            Text("Test Function Module: \(fm.name)").font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(theme.fg)
+                            Spacer()
+                            Button(action: { app.se37ExecResult = app.db.executeAbap(code: app.se37EditorText, inputs: app.se37TestInputs) }) {
+                                Label("Execute (F8)", systemImage: "play.fill")
+                            }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                        }
+                        ForEach(fm.parameters.filter { $0.kind == "IMPORTING" || $0.kind == "CHANGING" }) { p in
+                            HStack {
+                                Text(p.name).font(.system(size: 12, weight: .semibold, design: .monospaced)).foregroundColor(theme.fg).frame(width: 180, alignment: .leading)
+                                TextField(p.typeName, text: Binding(get: { app.se37TestInputs[p.name] ?? "" }, set: { app.se37TestInputs[p.name] = $0 }))
+                                    .textFieldStyle(.plain).font(.system(size: 12, design: .monospaced)).foregroundColor(theme.fg)
+                                    .padding(.horizontal, 6).padding(.vertical, 4).frame(width: 260)
+                                    .background(theme.inputBg).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+                                Text(p.typeName).font(.system(size: 11, design: .monospaced)).foregroundColor(theme.muted)
+                            }
+                        }
+                        if let res = app.se37ExecResult {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("SY-SUBRC=\(res.sySubrc) · \(String(format: "%.2f", res.durationMs)) ms").font(.system(size: 11.5, design: .monospaced)).foregroundColor(theme.green)
+                                if !res.writeOutput.isEmpty {
+                                    Text(res.writeOutput.joined(separator: "\n")).font(.system(size: 12, design: .monospaced)).foregroundColor(theme.fg)
+                                        .padding(8).frame(maxWidth: .infinity, alignment: .leading).background(theme.zebra)
+                                }
+                            }.padding(12).background(theme.card).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+                        }
+                    }.padding(14)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        Button("Initial Screen") { app.se37InObject = false }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                        Text(fm.name).font(.system(size: 12.5, weight: .bold, design: .monospaced)).foregroundColor(theme.fg)
+                        Text("(\(fm.functionGroup))").font(.system(size: 12)).foregroundColor(theme.muted)
+                        Spacer()
+                        Button(action: { app.se37TestMode = true; app.se37ExecResult = nil }) { Label("Test (F8)", systemImage: "play.circle") }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                    }
+                    .padding(10).background(LinearGradient(colors: [theme.headerTop, theme.headerBot], startPoint: .top, endPoint: .bottom))
+                    .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+
+                    HStack(spacing: 2) {
+                        ForEach(["Import", "Export", "Changing", "Tables", "Exceptions", "Source Code"], id: \.self) { t in
+                            let act = app.se37Tab == t
+                            Button(action: { app.se37Tab = t }) {
+                                Text(t).font(.system(size: 12, weight: act ? .bold : .regular)).foregroundColor(act ? theme.link : theme.muted)
+                                    .padding(.horizontal, 12).padding(.vertical, 6).background(act ? theme.card : Color.clear)
+                                    .overlay(VStack { if act { Rectangle().fill(theme.primary).frame(height: 2.5) }; Spacer() })
+                            }.buttonStyle(.plain)
+                        }
+                        Spacer()
+                    }.padding(.horizontal, 10).background(theme.shellMid)
+                        .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+
+                    if app.se37Tab == "Source Code" {
+                        NativeAbapEditor(text: $app.se37EditorText, isEditable: app.se37EditMode, isDarkMode: app.isDarkMode, onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) })
+                    } else if app.se37Tab == "Exceptions" {
+                        VStack(spacing: 0) {
+                            SapTableHeader(columns: [("Exception", 260, .leading)], theme: theme)
+                            ScrollView {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(fm.exceptions.enumerated()), id: \.offset) { idx, ex in
+                                        HStack(spacing: 0) {
+                                            SapRowSelector(selected: false, theme: theme)
+                                            SapCell(text: ex, width: 260, theme: theme, bold: true, color: theme.red)
+                                            Spacer(minLength: 0)
+                                        }.background(idx % 2 == 0 ? theme.card : theme.zebra)
+                                    }
+                                }
+                            }.background(theme.card)
+                        }
+                    } else {
+                        let kindMap = ["Import": "IMPORTING", "Export": "EXPORTING", "Changing": "CHANGING", "Tables": "TABLES"]
+                        let filtered = fm.parameters.filter { $0.kind == kindMap[app.se37Tab] }
+                        VStack(spacing: 0) {
+                            SapTableHeader(columns: [("Parameter Name", 220, .leading), ("Typing", 110, .leading), ("Associated Type", 260, .leading)], theme: theme)
+                            ScrollView {
+                                VStack(spacing: 0) {
+                                    ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, p in
+                                        HStack(spacing: 0) {
+                                            SapRowSelector(selected: false, theme: theme)
+                                            SapCell(text: p.name, width: 220, theme: theme, bold: true)
+                                            SapCell(text: p.typing, width: 110, theme: theme)
+                                            SapCell(text: p.typeName, width: 260, theme: theme, color: theme.link)
+                                                .onTapGesture(count: 2) { app.navigateToDefinition(symbol: p.typeName) }
+                                            Spacer(minLength: 0)
+                                        }.background(idx % 2 == 0 ? theme.card : theme.zebra)
+                                    }
+                                }
+                            }.background(theme.card)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func openFm(edit: Bool) {
+        let k = app.se37InputName.trimmingCharacters(in: .whitespaces).uppercased()
+        if let fm = app.model.functions[k] {
+            app.se37InputName = k; app.se37EditorText = fm.code; app.se37EditMode = edit; app.se37InObject = true
+            app.setStatus("Displayed Function Module \(k).")
+        } else {
+            app.setStatus("Function Module \(k) not found.", error: true)
+        }
+    }
+}
+
+struct Se91View: View {
+    @ObservedObject var app: SapAppState
+    let theme: SapTheme
+
+    var allMsgClasses: [String] { app.model.messages.keys.sorted() }
+
+    var body: some View {
+        if !app.se91InObject {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Message Maintenance: Initial Screen").font(.system(size: 13, weight: .bold)).foregroundColor(theme.link)
+                    Divider()
+                    HStack(spacing: 10) {
+                        Text("Message Class").font(.system(size: 12.5, weight: .medium)).foregroundColor(theme.fg).frame(width: 115, alignment: .leading)
+                        TextField("ZADO_CTS", text: $app.se91InputName)
+                            .textFieldStyle(.plain).font(.system(size: 12.5, weight: .semibold, design: .monospaced)).foregroundColor(theme.fg)
+                            .padding(.horizontal, 7).padding(.vertical, 5).frame(width: 260)
+                            .background(theme.inputBg).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+                            .onSubmit { openMsgClass() }
+                        Menu("F4") { ForEach(allMsgClasses, id: \.self) { nm in Button(nm) { app.se91InputName = nm } } }.frame(width: 55)
+                    }
+                    HStack(spacing: 8) {
+                        Spacer().frame(width: 115)
+                        Button(action: openMsgClass) { Label("Display", systemImage: "eyeglasses") }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                    }.padding(.top, 4)
+                }
+                .padding(16).frame(maxWidth: 620, alignment: .leading)
+                .background(theme.card).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Text("Repository Message Classes (\(allMsgClasses.count))")
+                            .font(.system(size: 11.5, weight: .bold)).foregroundColor(theme.fg)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(LinearGradient(colors: [theme.shellTop, theme.shellMid], startPoint: .top, endPoint: .bottom))
+                    .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+
+                    SapTableHeader(columns: [("Message Class", 200, .leading), ("Messages", 80, .trailing), ("Short Text", 460, .leading)], theme: theme)
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            if allMsgClasses.isEmpty {
+                                Text("No Message Classes (.msag.xml or MESSAGE statements) found in this repository.")
+                                    .font(.system(size: 12)).foregroundColor(theme.muted).padding(16)
+                            } else {
+                                ForEach(Array(allMsgClasses.enumerated()), id: \.element) { idx, nm in
+                                    let mc = app.model.messages[nm]!
+                                    HStack(spacing: 0) {
+                                        SapRowSelector(selected: app.se91InputName.uppercased() == nm, theme: theme)
+                                        SapCell(text: mc.name, width: 200, theme: theme, bold: true, color: theme.link)
+                                        SapCell(text: "\(mc.messages.count)", width: 80, theme: theme, align: .trailing)
+                                        SapCell(text: mc.description.isEmpty ? "—" : mc.description, width: 460, theme: theme, mono: false, color: theme.muted)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                                    .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture(count: 2) { app.se91InputName = nm; openMsgClass() }
+                                    .onTapGesture { app.se91InputName = nm }
+                                }
+                            }
+                        }
+                    }.background(theme.card)
+                }.overlay(Rectangle().stroke(theme.border, lineWidth: 1))
+            }.padding(14)
+        } else if let mc = app.model.messages[app.se91InputName.uppercased()] {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button("Initial Screen") { app.se91InObject = false }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                    Text("Message Class: \(mc.name)").font(.system(size: 12.5, weight: .bold, design: .monospaced)).foregroundColor(theme.fg)
+                    Text("— \(mc.description)").font(.system(size: 12)).foregroundColor(theme.muted)
+                    Spacer()
+                    Button(action: { app.runWhereUsed(symbol: mc.name) }) { Label("Where-Used", systemImage: "arrow.triangle.branch") }
+                        .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                }
+                .padding(10).background(LinearGradient(colors: [theme.headerTop, theme.headerBot], startPoint: .top, endPoint: .bottom))
+                .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+
+                SapTableHeader(columns: [("Message", 90, .center), ("Message Short Text", 680, .leading)], theme: theme)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(mc.messages.enumerated()), id: \.element.id) { idx, m in
+                            HStack(spacing: 0) {
+                                SapRowSelector(selected: false, theme: theme)
+                                SapCell(text: m.number, width: 90, theme: theme, bold: true, color: theme.link, align: .center)
+                                SapCell(text: m.text, width: 680, theme: theme, mono: false)
+                                Spacer(minLength: 0)
+                            }
+                            .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                            .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                        }
+                    }
+                }.background(theme.card)
+            }
+        }
+    }
+
+    private func openMsgClass() {
+        let k = app.se91InputName.trimmingCharacters(in: .whitespaces).uppercased()
+        if app.model.messages[k] != nil { app.se91InputName = k; app.se91InObject = true; app.setStatus("Displayed Message Class \(k).") }
+        else { app.setStatus("Message Class \(k) not found.", error: true) }
+    }
+}
+
+struct Se18View: View {
+    @ObservedObject var app: SapAppState
+    let theme: SapTheme
+
+    var body: some View {
+        let defs = app.model.badis.filter { $0.kind == "DEF" }
+        let imps = app.model.badis.filter { $0.kind == "IMP" }
+        let rows = app.se18Tab == "Definitions" ? defs : imps
+
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button(action: { app.se18Tab = "Definitions" }) {
+                    Label("SE18 Definitions (\(defs.count))", systemImage: "point.3.connected.trianglepath.dotted")
+                }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.se18Tab == "Definitions"))
+
+                Button(action: { app.se18Tab = "Implementations" }) {
+                    Label("SE19 Implementations (\(imps.count))", systemImage: "puzzlepiece.extension.fill")
+                }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.se18Tab == "Implementations"))
+                Spacer()
+                Text("Double-click any BAdI row to open in SE24").font(.system(size: 11.5)).foregroundColor(theme.muted)
+            }
+            .padding(10)
+            .background(LinearGradient(colors: [theme.headerTop, theme.headerBot], startPoint: .top, endPoint: .bottom))
+            .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+
+            SapTableHeader(columns: [
+                ("Type", 64, .center),
+                ("BAdI Object", 260, .leading),
+                ("BAdI Interface", 240, .leading),
+                ("Description", 360, .leading),
+            ], theme: theme)
+
+            ScrollView {
+                VStack(spacing: 0) {
+                    if rows.isEmpty {
+                        Text("No BAdI \(app.se18Tab.lowercased()) found in this repository.")
+                            .font(.system(size: 12)).foregroundColor(theme.muted).padding(16)
+                    } else {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { idx, b in
+                            HStack(spacing: 0) {
+                                SapRowSelector(selected: false, theme: theme)
+                                SapCell(text: b.kind, width: 64, theme: theme, bold: true, color: b.kind == "DEF" ? theme.primary : theme.green, align: .center)
+                                SapCell(text: b.name, width: 260, theme: theme, bold: true, color: theme.link)
+                                SapCell(text: b.interfaceName, width: 240, theme: theme, color: theme.link)
+                                    .onTapGesture(count: 2) { app.navigateToDefinition(symbol: b.interfaceName) }
+                                SapCell(text: b.description, width: 360, theme: theme, mono: false, color: theme.muted)
+                                Spacer(minLength: 0)
+                            }
+                            .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                            .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) { app.navigateToDefinition(symbol: b.name) }
+                        }
+                    }
+                }
+            }.background(theme.card)
+        }
+    }
+}
+
 struct SapEasyAccessView: View {
     @ObservedObject var app: SapAppState
     let theme: SapTheme
@@ -2344,6 +2712,9 @@ struct SapEasyAccessView: View {
                 easyRow("SE11", "ABAP Dictionary (Initial Screen)")
                 easyRow("SE16N", "General Table Display (Native SQLite 3)")
                 easyRow("SE38", "ABAP Editor")
+                easyRow("SE37", "Function Builder")
+                easyRow("SE18", "BAdI Builder: Definitions (SE18 / SE19)")
+                easyRow("SE91", "Message Maintenance")
                 easyRow("SE09", "Transport Organizer")
                 easyRow("SE80", "Object Navigator")
             }

@@ -5,7 +5,8 @@ enum AbapParser {
         ".clas.abap", ".clas.xml", ".intf.abap", ".intf.xml",
         ".prog.abap", ".prog.xml", ".tabl.xml", ".tabl.asdbtab",
         ".stru.asstruc", ".dtel.xml", ".doma.xml", ".ttyp.xml",
-        ".ddls.asddls", "hana-seed.json", ".sap-sandbox.json"
+        ".ddls.asddls", ".fugr.xml", ".msag.xml", ".abap",
+        "hana-seed.json", ".sap-sandbox.json"
     ]
 
     static func loadLocalDirectory(_ dirURL: URL) -> SapRepositoryModel {
@@ -213,6 +214,86 @@ enum AbapParser {
             d.fields = resolved
             model.ddic[k] = d
         }
+        // 3. Parse Function Modules (.fugr.*.abap) for SE37
+        for (path, text) in fileMap {
+            let low = path.lowercased()
+            if low.contains(".fugr.") && low.hasSuffix(".abap") {
+                let fname = URL(fileURLWithPath: path).lastPathComponent
+                let comps = fname.components(separatedBy: ".")
+                let fg = comps.first?.uppercased() ?? "ZFUGR"
+                if let r = text.range(of: #"(?im)^\s*FUNCTION\s+([a-zA-Z0-9_/]+)\s*\."#, options: .regularExpression) {
+                    let fmName = String(text[r]).replacingOccurrences(of: #"(?i)^\s*FUNCTION\s+|\.$"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces).uppercased()
+                    if !fmName.isEmpty {
+                        let (params, excs) = parseFunctionSignature(text)
+                        model.functions[fmName] = FunctionModule(
+                            name: fmName, functionGroup: fg, description: "Function Module in \(fg)",
+                            parameters: params, exceptions: excs, code: text, filePath: path
+                        )
+                    }
+                }
+            } else if low.hasSuffix(".msag.xml") {
+                let arbgb = xmlTag(text, "ARBGB").uppercased()
+                if arbgb.isEmpty { continue }
+                let msgs = xmlBlocks(text, "T100").compactMap { b -> SapMessage? in
+                    let nr = xmlTag(b, "MSGNR")
+                    return nr.isEmpty ? nil : SapMessage(number: nr, text: xmlTag(b, "TEXT"))
+                }.sorted { $0.number < $1.number }
+                model.messages[arbgb] = MessageClass(
+                    name: arbgb, description: xmlTag(text, "STEXT"),
+                    messages: msgs, filePath: path
+                )
+            }
+        }
+
+        // 4. Discover BAdI Definitions & Implementations for SE18 / SE19
+        var badis: [BadiEntry] = []
+        for obj in model.oo.values.sorted(by: { $0.name < $1.name }) {
+            let lowPath = obj.filePath.lowercased()
+            if obj.kind == "INTF" && (obj.name.contains("BADI") || obj.name.hasPrefix("IF_EX_") || lowPath.contains("/badi/")) {
+                badis.append(BadiEntry(
+                    name: obj.name, kind: "DEF", interfaceName: obj.name,
+                    implClass: "", description: obj.description.isEmpty ? "BAdI Definition Interface" : obj.description,
+                    filePath: obj.filePath
+                ))
+            } else if obj.kind == "CLAS" {
+                let badiIntf = obj.interfaces.first(where: { $0.contains("BADI") || $0.hasPrefix("IF_EX_") })
+                if badiIntf != nil || obj.name.contains("_IM_") || lowPath.contains("/badi/") {
+                    badis.append(BadiEntry(
+                        name: obj.name, kind: "IMP",
+                        interfaceName: badiIntf ?? obj.interfaces.first ?? "IF_BADI_INTERFACE",
+                        implClass: obj.name,
+                        description: obj.description.isEmpty ? "BAdI Implementation Class" : obj.description,
+                        filePath: obj.filePath
+                    ))
+                }
+            }
+        }
+        model.badis = badis
+
+        // 5. Discover inline MESSAGE references if no .msag.xml exists
+        if model.messages.isEmpty {
+            var scanned: [String: [String: String]] = [:]
+            for obj in model.oo.values {
+                let lines = obj.fullSource.components(separatedBy: .newlines)
+                for line in lines {
+                    let up = line.uppercased()
+                    if let r = up.range(of: #"MESSAGE\s+[EWIASX](\d{3})\(([A-Z0-9_/]+)\)"#, options: .regularExpression) {
+                        let m = String(up[r])
+                        if let nrR = m.range(of: #"\d{3}"#, options: .regularExpression),
+                           let clsR = m.range(of: #"\(([A-Z0-9_/]+)\)"#, options: .regularExpression) {
+                            let nr = String(m[nrR])
+                            let cls = String(m[clsR]).trimmingCharacters(in: CharacterSet(charactersIn: "()"))
+                            scanned[cls, default: [:]][nr] = line.trimmingCharacters(in: .whitespaces)
+                        }
+                    }
+                }
+            }
+            for (cls, mp) in scanned {
+                let msgs = mp.keys.sorted().map { SapMessage(number: $0, text: mp[$0] ?? "") }
+                model.messages[cls] = MessageClass(name: cls, description: "Scanned from ABAP MESSAGE statements", messages: msgs, filePath: "(scanned)")
+            }
+        }
+
         return model
     }
 
@@ -335,6 +416,35 @@ enum AbapParser {
             }
         }
         return (out, excs)
+    }
+
+    static func parseFunctionSignature(_ src: String) -> ([AbapParam], [String]) {
+        var params: [AbapParam] = []
+        var excs: [String] = []
+        var curKind = ""
+        for raw in src.components(separatedBy: .newlines) {
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            guard t.hasPrefix("*\"") else { continue }
+            let body = t.dropFirst(2).trimmingCharacters(in: .whitespaces)
+            let up = body.uppercased()
+            if up.hasPrefix("IMPORTING") { curKind = "IMPORTING"; continue }
+            if up.hasPrefix("EXPORTING") { curKind = "EXPORTING"; continue }
+            if up.hasPrefix("CHANGING") { curKind = "CHANGING"; continue }
+            if up.hasPrefix("TABLES") { curKind = "TABLES"; continue }
+            if up.hasPrefix("EXCEPTIONS") { curKind = "EXCEPTIONS"; continue }
+            if up.hasPrefix("----") || body.isEmpty { continue }
+            if curKind == "EXCEPTIONS" {
+                let ex = body.components(separatedBy: .whitespaces).first?.uppercased() ?? ""
+                if !ex.isEmpty { excs.append(ex) }
+            } else if !curKind.isEmpty {
+                let cleaned = body.replacingOccurrences(of: "VALUE(", with: "").replacingOccurrences(of: "REFERENCE(", with: "").replacingOccurrences(of: ")", with: "")
+                let toks = cleaned.components(separatedBy: .whitespaces).filter { !$0.isEmpty }
+                if toks.count >= 3 {
+                    params.append(AbapParam(name: toks[0].uppercased(), kind: curKind, typing: toks[1].uppercased(), typeName: toks[2].uppercased(), optional: up.contains("OPTIONAL")))
+                }
+            }
+        }
+        return (params, excs)
     }
 
     static func splitStatements(_ code: String) -> [String] {
