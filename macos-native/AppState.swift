@@ -651,7 +651,7 @@ final class SapAppState: ObservableObject {
             setStatus("Select a method to execute.", error: true)
             return
         }
-        let res = db.executeAbap(code: m.code, inputs: se24TestInputs)
+        let res = db.executeAbap(code: m.code, inputs: se24TestInputs, model: model, currentClass: obj.name)
         se24ExecResult = res
         setStatus(res.ok ? "Executed \(obj.name)=>\(m.name) natively in \(res.durationMs) ms (SQLite \(db.sqliteVersion))." : (res.error ?? "Execution error"), error: !res.ok)
     }

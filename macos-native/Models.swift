@@ -149,13 +149,24 @@ struct SqlQueryResult {
     let error: String?
 }
 
+struct AbapExecStep: Identifiable {
+    let id: Int
+    let line: Int
+    let statement: String
+    let sySubrc: Int
+    let syTabix: Int
+    let locals: [String: String]
+}
+
 struct AbapExecResult {
     let ok: Bool
     let durationMs: Double
     let returning: String?
     let locals: [String: String]
+    let tables: [String: [[String: String]]]
     let writeOutput: [String]
     let sqlTrace: [String]
+    let trace: [AbapExecStep]
     let sySubrc: Int
     let syDbcnt: Int
     let error: String?
