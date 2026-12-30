@@ -419,6 +419,14 @@ struct Se24View: View {
                         }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
 
                         Button(action: {
+                            let nm = app.se24InputName.trimmingCharacters(in: .whitespaces).uppercased()
+                            let kind = nm.hasPrefix("ZIF_") || nm.hasPrefix("IF_") ? "INTF" : "CLAS"
+                            app.createNewSe24Object(name: nm.isEmpty ? "ZCL_NEW_CLASS" : nm, kind: kind, description: "Created in SAP Logon 800")
+                        }) {
+                            Label("Create", systemImage: "plus.square")
+                        }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+
+                        Button(action: {
                             app.openSe24Object(edit: false)
                             if let obj = app.model.oo[app.se24InputName.uppercased()], let firstM = obj.methods.first(where: { !$0.code.isEmpty }) {
                                 app.se24TestMethod = firstM.name
@@ -1298,6 +1306,11 @@ struct Se11View: View {
                     Button(action: openSe11) { Label("Display", systemImage: "eyeglasses") }
                         .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
                     Button(action: {
+                        let nm = app.se11InputName.trimmingCharacters(in: .whitespaces).uppercased()
+                        app.createNewSe11Object(name: nm.isEmpty ? "ZNEW_DDIC_OBJ" : nm, radioKind: app.se11Radio, description: "Created in SE11")
+                    }) { Label("Create", systemImage: "plus.square") }
+                        .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                    Button(action: {
                         let t = app.se11InputName.trimmingCharacters(in: .whitespaces).uppercased()
                         if !t.isEmpty { app.se16TableName = t; app.tcode = .se16n; app.se16ShowResults = false }
                     }) { Label("Contents (SE16N)", systemImage: "tablecells") }
@@ -1952,8 +1965,19 @@ struct Se16nView: View {
                     .background(theme.inputBg).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
                 Button(action: runSe16nQuery) { Label("Execute (F8)", systemImage: "play.fill") }
                     .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                Button(app.se16EditMode ? "&SAP_EDIT: ON" : "&SAP_EDIT") {
+                    app.se16EditMode.toggle()
+                    app.setStatus(app.se16EditMode ? "SE16N &SAP_EDIT activated." : "SE16N &SAP_EDIT deactivated.")
+                }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: app.se16EditMode))
                 Button(app.se16ShowSql ? "Selection Criteria" : "SQLite SQL Console") { app.se16ShowSql.toggle() }
                     .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                if let seed = app.model.sandboxSeedJson {
+                    Button("Reset Seed DB") {
+                        let cnt = app.db.loadSeedJson(seed)
+                        app.setStatus("Reloaded \(cnt) table(s) from hana-seed.json.")
+                        if app.se16ShowResults { runSe16nQuery() }
+                    }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                }
                 Spacer()
             }
             .padding(10)
@@ -1981,8 +2005,42 @@ struct Se16nView: View {
                 }.padding(12).background(theme.card)
             } else if app.se16ShowResults, let res = app.se16SqlResult {
                 VStack(spacing: 0) {
-                    HStack {
+                    HStack(spacing: 8) {
                         Button("Back to Selection Criteria") { app.se16ShowResults = false }
+                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                        if app.se16EditMode {
+                            Button(action: {
+                                let cols = res.columns
+                                guard !cols.isEmpty else { return }
+                                let colList = cols.map { "\"\($0)\"" }.joined(separator: ", ")
+                                let vals = cols.map { c in c == "MANDT" ? "'800'" : "'NEW_\(Int.random(in: 100...999))'" }.joined(separator: ", ")
+                                let ins = app.db.executeSql("INSERT INTO \"\(app.se16TableName)\" (\(colList)) VALUES (\(vals))")
+                                app.setStatus(ins.message, error: ins.error != nil)
+                                runSe16nQuery()
+                            }) { Label("Insert Row", systemImage: "plus.rectangle") }
+                                .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+
+                            Button(action: {
+                                guard selectedRowIdx >= 0 && selectedRowIdx < res.rows.count, let firstCol = res.columns.first else {
+                                    app.setStatus("Select a row first to delete.", error: true); return
+                                }
+                                let row = res.rows[selectedRowIdx]
+                                let val = (row[firstCol] ?? "").replacingOccurrences(of: "'", with: "''")
+                                let del = app.db.executeSql("DELETE FROM \"\(app.se16TableName)\" WHERE \"\(firstCol)\" = '\(val)'")
+                                app.setStatus(del.message, error: del.error != nil)
+                                runSe16nQuery()
+                            }) { Label("Delete Row", systemImage: "trash") }
+                                .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                        }
+                        Button(action: {
+                            var lines = [res.columns.joined(separator: ",")]
+                            for row in res.rows {
+                                lines.append(res.columns.map { "\"\((row[$0] ?? "").replacingOccurrences(of: "\"", with: "\"\""))\"" }.joined(separator: ","))
+                            }
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+                            app.setStatus("Copied \(res.rows.count) row(s) as CSV to clipboard.")
+                        }) { Label("Export CSV", systemImage: "square.and.arrow.up") }
                             .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
                         Text(res.message).font(.system(size: 12)).foregroundColor(theme.muted)
                         Spacer()
@@ -2098,6 +2156,10 @@ struct Se38View: View {
                         Spacer().frame(width: 90)
                         Button("Display") { openProg(edit: false) }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
                         Button("Change") { openProg(edit: true) }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                        Button("Create") {
+                            let nm = app.se38InputName.trimmingCharacters(in: .whitespaces).uppercased()
+                            app.createNewSe38Program(name: nm.isEmpty ? "ZREP_NEW_REPORT" : nm, description: "Created in SE38")
+                        }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
                     }
                 }.padding(18).frame(maxWidth: 560, alignment: .leading).background(theme.card).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
                 Spacer()

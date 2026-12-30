@@ -51,6 +51,7 @@ final class SapAppState: ObservableObject {
     @Published var se16MaxHits: String = "500"
     @Published var se16ShowResults: Bool = false
     @Published var se16ShowSql: Bool = false
+    @Published var se16EditMode: Bool = false
     @Published var se16FromFilters: [String: String] = [:]
     @Published var se16ToFilters: [String: String] = [:]
     @Published var se16SqlText: String = "SELECT * FROM E070"
@@ -274,6 +275,11 @@ final class SapAppState: ObservableObject {
         let cmd = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         if cmd.isEmpty { return }
         okCodeInput = ""
+        if cmd == "&SAP_EDIT" {
+            se16EditMode.toggle()
+            setStatus(se16EditMode ? "SAP editing function (&SAP_EDIT) is activated in SE16N." : "SAP editing function deactivated.")
+            return
+        }
         if cmd == "/H" {
             debuggerArmed.toggle()
             setStatus(debuggerArmed ? "Debugging switched on (/h) — next F8 opens the Native ABAP Debugger." : "Debugging switched off.")
@@ -653,6 +659,82 @@ final class SapAppState: ObservableObject {
         model.oo[key] = obj
         se24SelectedMethod = obj.methods.first?.name ?? ""
         setStatus("Removed method \(mname) from \(obj.name) (in workspace).")
+    }
+
+    func createNewSe24Object(name raw: String, kind: String, description: String) {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !name.isEmpty else { setStatus("Enter a class or interface name first.", error: true); return }
+        if model.oo[name] != nil { setStatus("Object \(name) already exists.", error: true); return }
+        let low = name.lowercased()
+        let isIntf = kind == "INTF"
+        let relPath = isIntf ? "src/core/\(low).intf.abap" : "src/core/\(low).clas.abap"
+        let xmlPath = isIntf ? "src/core/\(low).intf.xml" : "src/core/\(low).clas.xml"
+        let src = isIntf
+            ? "INTERFACE \(low) PUBLIC.\n  METHODS run\n    RETURNING VALUE(rv_ok) TYPE abap_bool.\nENDINTERFACE.\n"
+            : "CLASS \(low) DEFINITION PUBLIC FINAL CREATE PUBLIC.\n  PUBLIC SECTION.\n    METHODS run\n      RETURNING VALUE(rv_msg) TYPE string.\nENDCLASS.\n\nCLASS \(low) IMPLEMENTATION.\n  METHOD run.\n    rv_msg = 'Hello from \(name)'.\n    WRITE / rv_msg.\n  ENDMETHOD.\nENDCLASS.\n"
+        let xml = isIntf
+            ? "<?xml version=\"1.0\" encoding=\"utf-8\"?><abapGit version=\"v1.0.0\"><asx:abap xmlns:asx=\"http://www.sap.com/abapxml\" version=\"1.0\"><asx:values><VSEOINTERF><CLSNAME>\(name)</CLSNAME><LANGU>E</LANGU><DESCRIPT>\(description)</DESCRIPT></VSEOINTERF></asx:values></asx:abap></abapGit>\n"
+            : "<?xml version=\"1.0\" encoding=\"utf-8\"?><abapGit version=\"v1.0.0\"><asx:abap xmlns:asx=\"http://www.sap.com/abapxml\" version=\"1.0\"><asx:values><VSEOCLASS><CLSNAME>\(name)</CLSNAME><LANGU>E</LANGU><DESCRIPT>\(description)</DESCRIPT></VSEOCLASS></asx:values></asx:abap></abapGit>\n"
+        let obj = AbapParser.parseOoObject(path: relPath, raw: src, xmlStr: xml)
+        model.oo[name] = obj
+        writeLocalFileIfConnected(relPath: relPath, content: src)
+        writeLocalFileIfConnected(relPath: xmlPath, content: xml)
+        se24InputName = name
+        openSe24Object(edit: true)
+        setStatus("Created \(kind) \(name) (\(relPath)).")
+    }
+
+    func createNewSe38Program(name raw: String, description: String) {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !name.isEmpty else { setStatus("Enter a program name first.", error: true); return }
+        if model.oo[name] != nil { setStatus("Program \(name) already exists.", error: true); return }
+        let low = name.lowercased()
+        let relPath = "src/reports/\(low).prog.abap"
+        let src = "REPORT \(low).\n* \(description)\n\nSTART-OF-SELECTION.\n  WRITE / 'Report \(name) executed on Native SQLite 3'.\n"
+        let obj = AbapParser.parseOoObject(path: relPath, raw: src, xmlStr: "<TEXT>\(description)</TEXT>")
+        model.oo[name] = obj
+        writeLocalFileIfConnected(relPath: relPath, content: src)
+        se38InputName = name
+        se38EditorText = src
+        se38EditMode = true
+        se38InObject = true
+        setStatus("Created program \(name) (\(relPath)).")
+    }
+
+    func createNewSe11Object(name raw: String, radioKind: String, description: String) {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !name.isEmpty else { setStatus("Enter a Dictionary object name first.", error: true); return }
+        if model.ddic[name] != nil { setStatus("Dictionary object \(name) already exists.", error: true); return }
+        let low = name.lowercased()
+        let (kind, relPath, xml): (String, String, String)
+        if radioKind == "DOMA" {
+            kind = "DOMA"
+            relPath = "src/ddic/domains/\(low).doma.xml"
+            xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><abapGit version=\"v1.0.0\"><asx:abap xmlns:asx=\"http://www.sap.com/abapxml\" version=\"1.0\"><asx:values><DD01V><DOMNAME>\(name)</DOMNAME><DDLANGUAGE>E</DDLANGUAGE><DATATYPE>CHAR</DATATYPE><LENG>000040</LENG><OUTPUTLEN>000040</OUTPUTLEN><DDTEXT>\(description)</DDTEXT></DD01V></asx:values></asx:abap></abapGit>\n"
+        } else if radioKind == "DATA_TYPE" {
+            kind = "DTEL"
+            relPath = "src/ddic/data_elements/\(low).dtel.xml"
+            xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><abapGit version=\"v1.0.0\"><asx:abap xmlns:asx=\"http://www.sap.com/abapxml\" version=\"1.0\"><asx:values><DD04V><ROLLNAME>\(name)</ROLLNAME><DDLANGUAGE>E</DDLANGUAGE><DATATYPE>CHAR</DATATYPE><LENG>000040</LENG><DDTEXT>\(description)</DDTEXT><SCRTEXT_S>\(name)</SCRTEXT_S><SCRTEXT_M>\(description)</SCRTEXT_M><SCRTEXT_L>\(description)</SCRTEXT_L></DD04V></asx:values></asx:abap></abapGit>\n"
+        } else {
+            kind = "TABL"
+            relPath = "src/ddic/tables/\(low).tabl.xml"
+            xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><abapGit version=\"v1.0.0\"><asx:abap xmlns:asx=\"http://www.sap.com/abapxml\" version=\"1.0\"><asx:values><DD02V><TABNAME>\(name)</TABNAME><DDLANGUAGE>E</DDLANGUAGE><TABCLASS>TRANSP</TABCLASS><CONTFLAG>A</CONTFLAG><DDTEXT>\(description)</DDTEXT></DD02V><DD03P_TABLE><DD03P><FIELDNAME>MANDT</FIELDNAME><KEYFLAG>X</KEYFLAG><NOTNULL>X</NOTNULL><ROLLNAME>MANDT</ROLLNAME><DATATYPE>CLNT</DATATYPE><LENG>000003</LENG></DD03P><DD03P><FIELDNAME>ID</FIELDNAME><KEYFLAG>X</KEYFLAG><NOTNULL>X</NOTNULL><DATATYPE>CHAR</DATATYPE><LENG>000020</LENG></DD03P></DD03P_TABLE></asx:values></asx:abap></abapGit>\n"
+            _ = db.executeSql("CREATE TABLE IF NOT EXISTS \"\(name)\" (\"MANDT\" TEXT, \"ID\" TEXT)")
+        }
+        writeLocalFileIfConnected(relPath: relPath, content: xml)
+        model.fileMap[relPath] = xml
+        let rebuilt = AbapParser.buildModel(from: model.fileMap)
+        if let created = rebuilt.ddic[name] { model.ddic[name] = created }
+        se11InputName = name
+        se11InObject = true
+        setStatus("Created \(kind) \(name) (\(relPath)).")
+    }
+
+    private func writeLocalFileIfConnected(relPath: String, content: String) {
+        guard selectedRepoFullName.hasPrefix("local/"), let base = localRepoURL else { return }
+        let target = base.appendingPathComponent(relPath)
+        try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? content.write(to: target, atomically: true, encoding: .utf8)
     }
 
     func runSe24MethodF8() {
