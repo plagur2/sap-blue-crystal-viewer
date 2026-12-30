@@ -65,9 +65,26 @@ struct DdicField: Identifiable, Hashable {
     var id: String { name }
     let name: String
     let isKey: Bool
+    let notNull: Bool
     let rollname: String
+    let compType: String // E=Data Element, S=Structure, T=Table Type, ""=Built-in
     let datatype: String
     let length: Int
+    let description: String
+}
+
+struct DdicFixedValue: Identifiable, Hashable {
+    var id: String { "\(low)_\(high)_\(desc)" }
+    let low: String
+    let high: String
+    let desc: String
+}
+
+struct DdicIndex: Identifiable, Hashable {
+    var id: String { name }
+    let name: String
+    let description: String
+    let fields: [String]
 }
 
 struct DdicObject: Identifiable {
@@ -76,12 +93,40 @@ struct DdicObject: Identifiable {
     let kind: String // TABL, STRU, DTEL, DOMA, TTYP, DDLS
     let description: String
     let deliveryClass: String
-    let fields: [DdicField]
+    var fields: [DdicField]
     let domain: String
-    let datatype: String
-    let length: Int
-    let fixedValues: [(value: String, desc: String)]
+    var datatype: String
+    var length: Int
+    var decimals: Int
+    var outputLen: Int
+    let lowercase: Bool
+    let signFlag: Bool
+    let valueTable: String
+    let fixedValues: [DdicFixedValue]
+    // Data Element labels
+    let scrTextS: String
+    let scrTextM: String
+    let scrTextL: String
+    let repText: String
+    let scrLen1: String
+    let scrLen2: String
+    let scrLen3: String
+    let headLen: String
+    let refKind: String
+    // Table Type metadata
+    let rowType: String
+    let rowKind: String
+    let accessMode: String
+    let keyDef: String
+    let keyKind: String
+    // Table technical settings & indexes
+    let tabArt: String
+    let tabKat: String
+    let bufAllow: String
+    let exClass: String
+    let indexes: [DdicIndex]
     let ddl: String
+    let rawXml: String
     let filePath: String
 }
 

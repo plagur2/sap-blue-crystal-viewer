@@ -1090,84 +1090,471 @@ struct Se24View: View {
 }
 
 /* =====================================================================
-   SE11 — ABAP DICTIONARY (INITIAL SCREEN + SAP TABLE CONTROL)
+   SE11 — ABAP DICTIONARY (ADAPTIVE FOR TABL / STRU / DTEL / DOMA / TTYP / DDLS)
    ===================================================================== */
 struct Se11View: View {
     @ObservedObject var app: SapAppState
     let theme: SapTheme
+    @State private var activeTab: String = "Main"
+    @State private var showAllKindsInBrowser: Bool = false
 
     var body: some View {
         if !app.se11InObject {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("ABAP Dictionary: Initial Screen").font(.system(size: 13, weight: .bold)).foregroundColor(theme.link)
-                    Divider()
-                    ForEach([("TABL", "Database table"), ("DATA_TYPE", "Data type (STRU / DTEL / TTYP)"), ("DOMA", "Domain"), ("DDLS", "View / CDS View")], id: \.0) { kind, label in
-                        HStack(spacing: 10) {
-                            Button(action: { app.se11Radio = kind }) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: app.se11Radio == kind ? "largecircle.fill.circle" : "circle")
-                                        .foregroundColor(theme.primary)
-                                    Text(label).font(.system(size: 12.5)).foregroundColor(theme.fg)
-                                }
-                            }.buttonStyle(.plain).frame(width: 215, alignment: .leading)
+            se11InitialScreen
+        } else if let d = app.model.ddic[app.se11InputName.uppercased()] {
+            se11ObjectDetailScreen(d)
+                .onChange(of: d.name) { _ in activeTab = defaultTab(for: d.kind) }
+                .onAppear {
+                    if !tabsFor(d).contains(activeTab) { activeTab = defaultTab(for: d.kind) }
+                }
+        }
+    }
 
-                            if app.se11Radio == kind {
-                                TextField("Object name...", text: $app.se11InputName)
-                                    .textFieldStyle(.plain)
-                                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(theme.fg)
-                                    .padding(.horizontal, 7).padding(.vertical, 4)
-                                    .frame(width: 260)
-                                    .background(theme.inputBg)
-                                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
-                                    .onSubmit { openSe11() }
-                                Menu("F4") {
-                                    ForEach(matchingDdic(kind), id: \.self) { nm in Button(nm) { app.se11InputName = nm } }
-                                }.frame(width: 55)
-                            } else {
-                                Rectangle().fill(theme.zebra).frame(width: 260, height: 24)
-                                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.gridLine))
+    private var se11InitialScreen: some View {
+        let browserItems = showAllKindsInBrowser
+            ? app.model.ddic.keys.sorted()
+            : matchingDdic(app.se11Radio)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("ABAP Dictionary: Initial Screen").font(.system(size: 13, weight: .bold)).foregroundColor(theme.link)
+                Divider()
+                ForEach([("TABL", "Database table"), ("DATA_TYPE", "Data type (STRU / DTEL / TTYP)"), ("DOMA", "Domain"), ("DDLS", "View / CDS View")], id: \.0) { kind, label in
+                    HStack(spacing: 10) {
+                        Button(action: { app.se11Radio = kind }) {
+                            HStack(spacing: 6) {
+                                Image(systemName: app.se11Radio == kind ? "largecircle.fill.circle" : "circle")
+                                    .foregroundColor(theme.primary)
+                                Text(label).font(.system(size: 12.5)).foregroundColor(theme.fg)
                             }
+                        }.buttonStyle(.plain).frame(width: 215, alignment: .leading)
+
+                        if app.se11Radio == kind {
+                            TextField("Object name...", text: $app.se11InputName)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                .foregroundColor(theme.fg)
+                                .padding(.horizontal, 7).padding(.vertical, 4)
+                                .frame(width: 260)
+                                .background(theme.inputBg)
+                                .overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+                                .onSubmit { openSe11() }
+                            Menu("F4") {
+                                ForEach(matchingDdic(kind), id: \.self) { nm in Button(nm) { app.se11InputName = nm } }
+                            }.frame(width: 55)
+                        } else {
+                            Rectangle().fill(theme.zebra).frame(width: 260, height: 24)
+                                .overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.gridLine))
                         }
                     }
-                    HStack(spacing: 8) {
-                        Spacer().frame(width: 215)
-                        Button(action: openSe11) { Label("Display", systemImage: "eyeglasses") }
-                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
-                        Button(action: {
-                            let t = app.se11InputName.trimmingCharacters(in: .whitespaces).uppercased()
-                            if !t.isEmpty { app.se16TableName = t; app.tcode = .se16n; app.se16ShowResults = false }
-                        }) { Label("Contents (SE16N)", systemImage: "tablecells") }
-                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
-                    }.padding(.top, 6)
                 }
-                .padding(18).frame(maxWidth: 660, alignment: .leading)
-                .background(theme.card).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
-                Spacer()
-            }.padding(16)
-        } else if let d = app.model.ddic[app.se11InputName.uppercased()] {
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Button("Initial Screen") { app.se11InObject = false }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
-                    Text("\(d.kind): \(d.name)").font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(theme.fg)
-                    Text("— \(d.description)").font(.system(size: 12)).foregroundColor(theme.muted)
+                HStack(spacing: 8) {
+                    Spacer().frame(width: 215)
+                    Button(action: openSe11) { Label("Display", systemImage: "eyeglasses") }
+                        .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                    Button(action: {
+                        let t = app.se11InputName.trimmingCharacters(in: .whitespaces).uppercased()
+                        if !t.isEmpty { app.se16TableName = t; app.tcode = .se16n; app.se16ShowResults = false }
+                    }) { Label("Contents (SE16N)", systemImage: "tablecells") }
+                        .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                }.padding(.top, 6)
+            }
+            .padding(16).frame(maxWidth: 660, alignment: .leading)
+            .background(theme.card).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+
+            // Authentic SAP GUI Table Control listing repository DDIC objects
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text("Repository DDIC Objects (\(browserItems.count)) — Double-click to open")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(theme.fg)
                     Spacer()
-                    if d.kind == "TABL" {
-                        Button("Contents (SE16N)") { app.se16TableName = d.name; app.tcode = .se16n; app.se16ShowResults = false }
-                            .buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
-                    }
+                    Toggle("Show All Types", isOn: $showAllKindsInBrowser)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(theme.fg)
                 }
-                .padding(10).background(LinearGradient(colors: [theme.headerTop, theme.headerBot], startPoint: .top, endPoint: .bottom))
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(LinearGradient(colors: [theme.shellTop, theme.shellMid], startPoint: .top, endPoint: .bottom))
                 .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
 
                 SapTableHeader(columns: [
-                    ("Field", 210, .leading),
-                    ("Key", 48, .center),
-                    ("Init.", 48, .center),
-                    ("Data Element", 210, .leading),
-                    ("Data Type", 90, .leading),
+                    ("Type", 64, .leading),
+                    ("Object Name", 250, .leading),
+                    ("Ref / Data Type", 180, .leading),
+                    ("Short Description", 440, .leading),
+                ], theme: theme)
+
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(browserItems.enumerated()), id: \.element) { idx, name in
+                            let obj = app.model.ddic[name]!
+                            let isSel = app.se11InputName.uppercased() == name
+                            let refSummary: String = {
+                                switch obj.kind {
+                                case "DOMA": return obj.length > 0 ? "\(obj.datatype)(\(obj.length))" : obj.datatype
+                                case "DTEL": return !obj.domain.isEmpty ? obj.domain : obj.datatype
+                                case "TTYP": return obj.rowType
+                                case "TABL", "STRU": return "\(obj.fields.count) fields"
+                                default: return obj.datatype
+                                }
+                            }()
+                            HStack(spacing: 0) {
+                                SapRowSelector(selected: isSel, theme: theme)
+                                SapCell(text: obj.kind, width: 64, theme: theme, bold: true, color: theme.primary)
+                                SapCell(text: obj.name, width: 250, theme: theme, bold: true, color: theme.link)
+                                SapCell(text: refSummary, width: 180, theme: theme, color: theme.muted)
+                                SapCell(text: obj.description.isEmpty ? "—" : obj.description, width: 440, theme: theme, mono: false, color: theme.muted)
+                                Spacer(minLength: 0)
+                            }
+                            .background(isSel ? theme.rowSelected : (idx % 2 == 0 ? theme.card : theme.zebra))
+                            .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) {
+                                app.se11InputName = name
+                                openSe11()
+                            }
+                            .onTapGesture { app.se11InputName = name }
+                        }
+                    }
+                }
+                .background(theme.card)
+            }
+            .overlay(Rectangle().stroke(theme.border, lineWidth: 1))
+        }
+        .padding(14)
+    }
+
+    private func se11ObjectDetailScreen(_ d: DdicObject) -> some View {
+        let tabs = tabsFor(d)
+        let currentTab = tabs.contains(activeTab) ? activeTab : defaultTab(for: d.kind)
+        return VStack(spacing: 0) {
+            // SE11 Object Header & Toolbar
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Button(action: { app.se11InObject = false }) { Label("Initial Screen", systemImage: "arrow.uturn.left") }
+                        .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                    Button(action: { app.runWhereUsed(symbol: d.name) }) { Label("Where-Used", systemImage: "arrow.triangle.branch") }
+                        .buttonStyle(SapBlueCrystalButtonStyle(theme: theme))
+                    if d.kind == "TABL" {
+                        Button(action: { app.se16TableName = d.name; app.tcode = .se16n; app.se16ShowResults = false }) {
+                            Label("Contents (SE16N)", systemImage: "tablecells")
+                        }.buttonStyle(SapBlueCrystalButtonStyle(theme: theme, primary: true))
+                    }
+                    Spacer()
+                    Text("Active").font(.system(size: 11.5, weight: .bold)).foregroundColor(theme.green)
+                }
+
+                HStack(spacing: 12) {
+                    Text(kindTitle(d.kind))
+                        .font(.system(size: 12, weight: .semibold)).foregroundColor(theme.muted)
+                    Text(d.name)
+                        .font(.system(size: 12.5, weight: .bold, design: .monospaced)).foregroundColor(theme.fg)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(theme.inputBg).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border, lineWidth: 1))
+                    Text("Short Description:")
+                        .font(.system(size: 12)).foregroundColor(theme.muted)
+                    Text(d.description.isEmpty ? "—" : d.description)
+                        .font(.system(size: 12)).foregroundColor(theme.fg)
+                    Spacer()
+                }
+            }
+            .padding(10)
+            .background(LinearGradient(colors: [theme.headerTop, theme.headerBot], startPoint: .top, endPoint: .bottom))
+            .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+
+            // Authentic SE11 Horizontal TabStrip
+            HStack(spacing: 2) {
+                ForEach(tabs, id: \.self) { t in
+                    let active = currentTab == t
+                    Button(action: { activeTab = t }) {
+                        Text(t)
+                            .font(.system(size: 12, weight: active ? .bold : .regular))
+                            .foregroundColor(active ? theme.link : theme.muted)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(active ? theme.card : Color.clear)
+                            .overlay(
+                                VStack(spacing: 0) {
+                                    if active { Rectangle().fill(theme.primary).frame(height: 2.5) }
+                                    Spacer()
+                                }
+                            )
+                    }.buttonStyle(.plain)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .background(theme.shellMid)
+            .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+
+            // Adaptive Content by DDIC Object Type
+            Group {
+                switch d.kind {
+                case "DOMA":
+                    se11DomainBody(d, tab: currentTab)
+                case "DTEL":
+                    se11DataElementBody(d, tab: currentTab)
+                case "TTYP":
+                    se11TableTypeBody(d, tab: currentTab)
+                case "DDLS":
+                    NativeAbapEditor(
+                        text: .constant(d.ddl),
+                        isEditable: false,
+                        isDarkMode: app.isDarkMode,
+                        onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) }
+                    )
+                default: // TABL, STRU
+                    se11TableOrStructureBody(d, tab: currentTab)
+                }
+            }
+        }
+    }
+
+    // MARK: - SE11 Domain (DOMA)
+    @ViewBuilder
+    private func se11DomainBody(_ d: DdicObject, tab: String) -> some View {
+        if tab == "Definition" {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    se11GroupBox("Format") {
+                        se11FormRow("Data Type", value: d.datatype.isEmpty ? "—" : d.datatype, mono: true)
+                        se11FormRow("No. Characters", value: "\(d.length)", mono: true)
+                        se11FormRow("Decimal Places", value: "\(d.decimals)", mono: true)
+                    }
+                    se11GroupBox("Output Characteristics") {
+                        se11FormRow("Output Length", value: "\(d.outputLen > 0 ? d.outputLen : d.length)", mono: true)
+                        se11CheckRow("Sign", checked: d.signFlag)
+                        se11CheckRow("Lower Case", checked: d.lowercase)
+                    }
+                    if !d.valueTable.isEmpty {
+                        se11GroupBox("Value Table") {
+                            HStack(spacing: 10) {
+                                Text("Value Table").font(.system(size: 12)).foregroundColor(theme.muted).frame(width: 150, alignment: .leading)
+                                Text(d.valueTable)
+                                    .font(.system(size: 12, weight: .bold, design: .monospaced)).foregroundColor(theme.link)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(theme.inputBg).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+                                    .onTapGesture(count: 2) { app.navigateToDefinition(symbol: d.valueTable) }
+                                    .help("Double-click to open Value Table")
+                                Spacer()
+                            }
+                        }
+                    }
+                }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            }.background(theme.card)
+        } else if tab == "Value Range" {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Single Values / Fixed Values (\(d.fixedValues.count))")
+                        .font(.system(size: 12, weight: .bold)).foregroundColor(theme.link)
+                    Spacer()
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6).background(theme.zebra)
+                .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+
+                SapTableHeader(columns: [
+                    ("Fix.Val.", 180, .leading),
+                    ("Upper Limit", 160, .leading),
+                    ("Short Description", 440, .leading),
+                ], theme: theme)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        if d.fixedValues.isEmpty {
+                            Text("No fixed values defined on domain \(d.name).")
+                                .font(.system(size: 12)).foregroundColor(theme.muted).padding(16)
+                        } else {
+                            ForEach(Array(d.fixedValues.enumerated()), id: \.element.id) { idx, fv in
+                                HStack(spacing: 0) {
+                                    SapRowSelector(selected: false, theme: theme)
+                                    SapCell(text: fv.low.isEmpty ? "(initial)" : fv.low, width: 180, theme: theme, bold: true, color: theme.link)
+                                    SapCell(text: fv.high, width: 160, theme: theme)
+                                    SapCell(text: fv.desc.isEmpty ? "—" : fv.desc, width: 440, theme: theme, mono: false)
+                                    Spacer(minLength: 0)
+                                }
+                                .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                                .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                            }
+                        }
+                    }
+                }.background(theme.card)
+            }
+        } else {
+            se11PropertiesBody(d)
+        }
+    }
+
+    // MARK: - SE11 Data Element (DTEL)
+    @ViewBuilder
+    private func se11DataElementBody(_ d: DdicObject, tab: String) -> some View {
+        if tab == "Data Type" {
+            let domObj = !d.domain.isEmpty ? app.model.ddic[d.domain] : nil
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    se11GroupBox("Elementary Type") {
+                        HStack(spacing: 10) {
+                            Text("Domain").font(.system(size: 12)).foregroundColor(theme.muted).frame(width: 150, alignment: .leading)
+                            if !d.domain.isEmpty {
+                                Text(d.domain)
+                                    .font(.system(size: 12.5, weight: .bold, design: .monospaced)).foregroundColor(theme.link)
+                                    .padding(.horizontal, 8).padding(.vertical, 3)
+                                    .background(theme.inputBg).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+                                    .onTapGesture(count: 2) { app.navigateToDefinition(symbol: d.domain) }
+                                    .help("Double-click to open Domain \(d.domain)")
+                                if let dom = domObj {
+                                    Text(dom.description).font(.system(size: 12)).foregroundColor(theme.muted)
+                                }
+                            } else {
+                                Text("(Built-in Type)").font(.system(size: 12)).foregroundColor(theme.muted)
+                            }
+                            Spacer()
+                        }
+                        se11FormRow("Data Type", value: d.datatype.isEmpty ? "—" : d.datatype, mono: true)
+                        se11FormRow("Length", value: d.length > 0 ? "\(d.length)" : "—", mono: true)
+                        se11FormRow("Decimal Places", value: "\(d.decimals)", mono: true)
+                        se11FormRow("Output Length", value: d.outputLen > 0 ? "\(d.outputLen)" : (d.length > 0 ? "\(d.length)" : "—"), mono: true)
+                        se11FormRow("Reference Kind", value: d.refKind == "D" ? "D — Domain" : (d.refKind.isEmpty ? "—" : d.refKind))
+                    }
+
+                    if let dom = domObj, !dom.fixedValues.isEmpty {
+                        se11GroupBox("Domain Fixed Values (\(dom.fixedValues.count)) — Double-click domain above to edit") {
+                            VStack(spacing: 0) {
+                                SapTableHeader(columns: [
+                                    ("Fix.Val.", 160, .leading),
+                                    ("Short Description", 380, .leading),
+                                ], theme: theme)
+                                ForEach(Array(dom.fixedValues.enumerated()), id: \.element.id) { idx, fv in
+                                    HStack(spacing: 0) {
+                                        SapRowSelector(selected: false, theme: theme)
+                                        SapCell(text: fv.low.isEmpty ? "(initial)" : fv.low, width: 160, theme: theme, bold: true, color: theme.link)
+                                        SapCell(text: fv.desc, width: 380, theme: theme, mono: false)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                                    .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                                }
+                            }.overlay(Rectangle().stroke(theme.border, lineWidth: 1))
+                        }
+                    }
+                }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            }.background(theme.card)
+        } else if tab == "Field Label" {
+            VStack(spacing: 0) {
+                SapTableHeader(columns: [
+                    ("Label Type", 140, .leading),
                     ("Length", 72, .trailing),
+                    ("Field Label", 420, .leading),
+                ], theme: theme)
+                VStack(spacing: 0) {
+                    let rows: [(String, String, String)] = [
+                        ("Short", d.scrLen1, d.scrTextS),
+                        ("Medium", d.scrLen2, d.scrTextM),
+                        ("Long", d.scrLen3, d.scrTextL),
+                        ("Heading", d.headLen, d.repText),
+                    ]
+                    ForEach(Array(rows.enumerated()), id: \.offset) { idx, r in
+                        HStack(spacing: 0) {
+                            SapRowSelector(selected: false, theme: theme)
+                            SapCell(text: r.0, width: 140, theme: theme, bold: true, mono: false)
+                            SapCell(text: r.1.isEmpty ? "—" : r.1, width: 72, theme: theme, align: .trailing)
+                            SapCell(text: r.2.isEmpty ? "—" : r.2, width: 420, theme: theme, mono: false)
+                            Spacer(minLength: 0)
+                        }
+                        .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                        .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                    }
+                }
+                Spacer()
+            }.background(theme.card)
+        } else {
+            se11PropertiesBody(d)
+        }
+    }
+
+    // MARK: - SE11 Table Type (TTYP)
+    @ViewBuilder
+    private func se11TableTypeBody(_ d: DdicObject, tab: String) -> some View {
+        let rowObj = !d.rowType.isEmpty ? app.model.ddic[d.rowType] : nil
+        if tab == "Line Type" {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    se11GroupBox("Line Type") {
+                        HStack(spacing: 10) {
+                            Text("Line Type").font(.system(size: 12)).foregroundColor(theme.muted).frame(width: 150, alignment: .leading)
+                            Text(d.rowType.isEmpty ? "—" : d.rowType)
+                                .font(.system(size: 12.5, weight: .bold, design: .monospaced)).foregroundColor(theme.link)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(theme.inputBg).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+                                .onTapGesture(count: 2) { if !d.rowType.isEmpty { app.navigateToDefinition(symbol: d.rowType) } }
+                                .help("Double-click to open Line Type \(d.rowType)")
+                            if let ro = rowObj {
+                                Text("(\(ro.kind)) \(ro.description)").font(.system(size: 12)).foregroundColor(theme.muted)
+                            }
+                            Spacer()
+                        }
+                        se11FormRow("Row Kind", value: rowKindLabel(d.rowKind))
+                        se11FormRow("Data Type", value: d.datatype, mono: true)
+                    }
+
+                    if let ro = rowObj, !ro.fields.isEmpty {
+                        se11GroupBox("Line Type Components (\(ro.name) — \(ro.fields.count) fields)") {
+                            VStack(spacing: 0) {
+                                SapTableHeader(columns: [
+                                    ("Component", 190, .leading),
+                                    ("Component Type", 200, .leading),
+                                    ("Data Type", 85, .leading),
+                                    ("Length", 65, .trailing),
+                                    ("Short Description", 300, .leading),
+                                ], theme: theme)
+                                ForEach(Array(ro.fields.enumerated()), id: \.element.id) { idx, f in
+                                    HStack(spacing: 0) {
+                                        SapRowSelector(selected: false, theme: theme)
+                                        SapCell(text: f.name, width: 190, theme: theme, bold: true)
+                                        SapCell(text: f.rollname.isEmpty ? "—" : f.rollname, width: 200, theme: theme, color: theme.link)
+                                            .onTapGesture(count: 2) { if !f.rollname.isEmpty { app.navigateToDefinition(symbol: f.rollname) } }
+                                            .help("Double-click to open \(f.rollname)")
+                                        SapCell(text: f.datatype.isEmpty ? "—" : f.datatype, width: 85, theme: theme)
+                                        SapCell(text: f.length > 0 ? "\(f.length)" : "—", width: 65, theme: theme, align: .trailing)
+                                        SapCell(text: f.description.isEmpty ? "—" : f.description, width: 300, theme: theme, mono: false, color: theme.muted)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                                    .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                                }
+                            }.overlay(Rectangle().stroke(theme.border, lineWidth: 1))
+                        }
+                    }
+                }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            }.background(theme.card)
+        } else if tab == "Initialization and Access" {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    se11GroupBox("Access Mode") {
+                        se11FormRow("Access Mode", value: accessModeLabel(d.accessMode))
+                    }
+                    se11GroupBox("Key") {
+                        se11FormRow("Key Definition", value: keyDefLabel(d.keyDef))
+                        se11FormRow("Key Category", value: keyKindLabel(d.keyKind))
+                    }
+                }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            }.background(theme.card)
+        } else {
+            se11PropertiesBody(d)
+        }
+    }
+
+    // MARK: - SE11 Table (TABL) & Structure (STRU)
+    @ViewBuilder
+    private func se11TableOrStructureBody(_ d: DdicObject, tab: String) -> some View {
+        if tab == "Fields" || tab == "Components" {
+            VStack(spacing: 0) {
+                SapTableHeader(columns: [
+                    (d.kind == "STRU" ? "Component" : "Field", 195, .leading),
+                    ("Key", 44, .center),
+                    ("Init.", 44, .center),
+                    (d.kind == "STRU" ? "Component Type" : "Data Element", 205, .leading),
+                    ("Data Type", 82, .leading),
+                    ("Length", 64, .trailing),
+                    ("Short Description", 300, .leading),
                 ], theme: theme)
 
                 ScrollView {
@@ -1175,20 +1562,21 @@ struct Se11View: View {
                         ForEach(Array(d.fields.enumerated()), id: \.element.id) { idx, f in
                             HStack(spacing: 0) {
                                 SapRowSelector(selected: false, theme: theme)
-                                SapCell(text: f.name, width: 210, theme: theme, bold: true)
+                                SapCell(text: f.name, width: 195, theme: theme, bold: true)
                                 Image(systemName: f.isKey ? "checkmark.square.fill" : "square")
                                     .foregroundColor(f.isKey ? theme.primary : theme.muted)
-                                    .frame(width: 48, height: 23)
+                                    .frame(width: 44, height: 23)
                                     .overlay(Rectangle().frame(width: 1).foregroundColor(theme.gridLine), alignment: .trailing)
-                                Image(systemName: f.isKey ? "checkmark.square.fill" : "square")
-                                    .foregroundColor(f.isKey ? theme.primary : theme.muted)
-                                    .frame(width: 48, height: 23)
+                                Image(systemName: (f.notNull || f.isKey) ? "checkmark.square.fill" : "square")
+                                    .foregroundColor((f.notNull || f.isKey) ? theme.primary : theme.muted)
+                                    .frame(width: 44, height: 23)
                                     .overlay(Rectangle().frame(width: 1).foregroundColor(theme.gridLine), alignment: .trailing)
-                                SapCell(text: f.rollname.isEmpty ? "—" : f.rollname, width: 210, theme: theme, color: theme.link)
+                                SapCell(text: f.rollname.isEmpty ? "—" : f.rollname, width: 205, theme: theme, color: theme.link)
                                     .onTapGesture(count: 2) { if !f.rollname.isEmpty { app.navigateToDefinition(symbol: f.rollname) } }
-                                    .help("Double-click to open Data Element definition")
-                                SapCell(text: f.datatype, width: 90, theme: theme)
-                                SapCell(text: "\(f.length)", width: 72, theme: theme, align: .trailing)
+                                    .help("Double-click to open definition")
+                                SapCell(text: f.datatype.isEmpty ? "—" : f.datatype, width: 82, theme: theme)
+                                SapCell(text: f.length > 0 ? "\(f.length)" : "—", width: 64, theme: theme, align: .trailing)
+                                SapCell(text: f.description.isEmpty ? "—" : f.description, width: 300, theme: theme, mono: false, color: theme.muted)
                                 Spacer(minLength: 0)
                             }
                             .background(idx % 2 == 0 ? theme.card : theme.zebra)
@@ -1197,6 +1585,183 @@ struct Se11View: View {
                     }
                 }.background(theme.card)
             }
+        } else if tab == "Delivery and Maintenance" {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    se11GroupBox("Delivery and Maintenance") {
+                        se11FormRow("Delivery Class", value: d.deliveryClass.isEmpty ? "—" : d.deliveryClass, mono: true)
+                        se11FormRow("Data Class (TABART)", value: d.tabArt.isEmpty ? "—" : d.tabArt, mono: true)
+                        se11FormRow("Size Category (TABKAT)", value: d.tabKat.isEmpty ? "—" : d.tabKat, mono: true)
+                        se11FormRow("Buffering", value: d.bufAllow == "N" ? "N — Buffering not allowed" : (d.bufAllow.isEmpty ? "—" : d.bufAllow))
+                        se11FormRow("Enhancement Category", value: d.exClass.isEmpty ? "—" : d.exClass, mono: true)
+                    }
+                }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            }.background(theme.card)
+        } else if tab == "Indexes" {
+            VStack(spacing: 0) {
+                SapTableHeader(columns: [
+                    ("Index", 90, .leading),
+                    ("Fields", 280, .leading),
+                    ("Short Description", 400, .leading),
+                ], theme: theme)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(d.indexes.enumerated()), id: \.element.id) { idx, ix in
+                            HStack(spacing: 0) {
+                                SapRowSelector(selected: false, theme: theme)
+                                SapCell(text: ix.name, width: 90, theme: theme, bold: true, color: theme.link)
+                                SapCell(text: ix.fields.joined(separator: ", "), width: 280, theme: theme)
+                                SapCell(text: ix.description, width: 400, theme: theme, mono: false, color: theme.muted)
+                                Spacer(minLength: 0)
+                            }
+                            .background(idx % 2 == 0 ? theme.card : theme.zebra)
+                            .overlay(Rectangle().frame(height: 1).foregroundColor(theme.gridLine), alignment: .bottom)
+                        }
+                    }
+                }.background(theme.card)
+            }
+        } else if tab == "DDL / Source" {
+            NativeAbapEditor(
+                text: .constant(d.ddl),
+                isEditable: false,
+                isDarkMode: app.isDarkMode,
+                onDoubleClickSymbol: { sym, qual in app.navigateToDefinition(symbol: sym, qualifier: qual) }
+            )
+        } else {
+            se11PropertiesBody(d)
+        }
+    }
+
+    // MARK: - SE11 Shared Helpers
+    private func se11PropertiesBody(_ d: DdicObject) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                se11GroupBox("Object Attributes") {
+                    se11FormRow("Object Name", value: d.name, mono: true)
+                    se11FormRow("Object Type", value: "\(d.kind) (\(kindTitle(d.kind)))")
+                    se11FormRow("Description", value: d.description.isEmpty ? "—" : d.description)
+                    se11FormRow("Source File", value: d.filePath, mono: true)
+                }
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        }.background(theme.card)
+    }
+
+    private func se11GroupBox<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 12, weight: .bold)).foregroundColor(theme.link)
+            Divider()
+            content()
+        }
+        .padding(12)
+        .frame(maxWidth: 760, alignment: .leading)
+        .background(theme.zebra.opacity(0.45))
+        .overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border, lineWidth: 1))
+    }
+
+    private func se11FormRow(_ label: String, value: String, mono: Bool = false) -> some View {
+        HStack(spacing: 10) {
+            Text(label).font(.system(size: 12)).foregroundColor(theme.muted).frame(width: 150, alignment: .leading)
+            Text(value)
+                .font(mono ? .system(size: 12, weight: .semibold, design: .monospaced) : .system(size: 12))
+                .foregroundColor(theme.fg)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .frame(minWidth: 120, alignment: .leading)
+                .background(theme.inputBg)
+                .overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.gridLine, lineWidth: 1))
+            Spacer()
+        }
+    }
+
+    private func se11CheckRow(_ label: String, checked: Bool) -> some View {
+        HStack(spacing: 10) {
+            Text(label).font(.system(size: 12)).foregroundColor(theme.muted).frame(width: 150, alignment: .leading)
+            Image(systemName: checked ? "checkmark.square.fill" : "square")
+                .foregroundColor(checked ? theme.primary : theme.muted)
+            Text(checked ? "Enabled" : "No").font(.system(size: 12)).foregroundColor(theme.fg)
+            Spacer()
+        }
+    }
+
+    private func tabsFor(_ d: DdicObject) -> [String] {
+        switch d.kind {
+        case "DOMA": return ["Definition", "Value Range", "Properties"]
+        case "DTEL": return ["Data Type", "Field Label", "Properties"]
+        case "TTYP": return ["Line Type", "Initialization and Access", "Properties"]
+        case "DDLS": return ["DDL Source"]
+        case "STRU":
+            var t = ["Components"]
+            if !d.ddl.isEmpty { t.append("DDL / Source") }
+            t.append("Properties")
+            return t
+        default: // TABL
+            var t = ["Fields", "Delivery and Maintenance"]
+            if !d.indexes.isEmpty { t.append("Indexes") }
+            if !d.ddl.isEmpty { t.append("DDL / Source") }
+            t.append("Properties")
+            return t
+        }
+    }
+
+    private func defaultTab(for kind: String) -> String {
+        switch kind {
+        case "DOMA": return "Definition"
+        case "DTEL": return "Data Type"
+        case "TTYP": return "Line Type"
+        case "DDLS": return "DDL Source"
+        case "STRU": return "Components"
+        default: return "Fields"
+        }
+    }
+
+    private func kindTitle(_ kind: String) -> String {
+        switch kind {
+        case "DOMA": return "Domain"
+        case "DTEL": return "Data Element"
+        case "TTYP": return "Table Type"
+        case "STRU": return "Structure"
+        case "TABL": return "Transparent Table"
+        case "DDLS": return "CDS View / DDL Source"
+        default: return kind
+        }
+    }
+
+    private func rowKindLabel(_ rk: String) -> String {
+        switch rk {
+        case "S": return "S — Structure"
+        case "E": return "E — Data Element"
+        case "L": return "L — Table Type"
+        case "R": return "R — Reference Type"
+        default: return rk.isEmpty ? "—" : rk
+        }
+    }
+
+    private func accessModeLabel(_ am: String) -> String {
+        switch am {
+        case "T": return "T — Standard Table"
+        case "S": return "S — Sorted Table"
+        case "H": return "H — Hashed Table"
+        case "I": return "I — Index Table"
+        case "A": return "A — Any Table"
+        default: return am.isEmpty ? "—" : am
+        }
+    }
+
+    private func keyDefLabel(_ kd: String) -> String {
+        switch kd {
+        case "D": return "D — Default Key"
+        case "G": return "G — Standard Key"
+        case "K": return "K — Key Components"
+        case "R": return "R — Entire Row"
+        default: return kd.isEmpty ? "—" : kd
+        }
+    }
+
+    private func keyKindLabel(_ kk: String) -> String {
+        switch kk {
+        case "N": return "N — Non-Unique"
+        case "U": return "U — Unique"
+        case "G": return "G — Not Specified (Generic)"
+        default: return kk.isEmpty ? "—" : kk
         }
     }
 
@@ -1208,8 +1773,14 @@ struct Se11View: View {
 
     private func openSe11() {
         let k = app.se11InputName.trimmingCharacters(in: .whitespaces).uppercased()
-        if app.model.ddic[k] != nil { app.se11InputName = k; app.se11InObject = true; app.setStatus("Displayed \(k).") }
-        else { app.setStatus("Dictionary object \(k) not found.", error: true) }
+        if let d = app.model.ddic[k] {
+            app.se11InputName = k
+            activeTab = defaultTab(for: d.kind)
+            app.se11InObject = true
+            app.setStatus("Displayed \(kindTitle(d.kind)) \(k).")
+        } else {
+            app.setStatus("Dictionary object \(k) not found.", error: true)
+        }
     }
 }
 

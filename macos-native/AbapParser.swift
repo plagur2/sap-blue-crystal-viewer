@@ -57,17 +57,40 @@ enum AbapParser {
                     return DdicField(
                         name: fn,
                         isKey: xmlTag(b, "KEYFLAG").uppercased() == "X",
+                        notNull: xmlTag(b, "NOTNULL").uppercased() == "X",
                         rollname: xmlTag(b, "ROLLNAME").uppercased(),
+                        compType: xmlTag(b, "COMPTYPE").uppercased(),
                         datatype: xmlTag(b, "DATATYPE").uppercased(),
-                        length: Int(xmlTag(b, "LENG")) ?? 0
+                        length: Int(xmlTag(b, "LENG")) ?? 0,
+                        description: xmlTag(b, "DDTEXT")
                     )
+                }
+                // Parse secondary indexes (DD12V + DD17V)
+                var idxFields: [String: [String]] = [:]
+                for b in xmlBlocks(text, "DD17V") {
+                    let iname = xmlTag(b, "INDEXNAME").uppercased()
+                    let fname = xmlTag(b, "FIELDNAME").uppercased()
+                    if !iname.isEmpty && !fname.isEmpty { idxFields[iname, default: []].append(fname) }
+                }
+                let indexes = xmlBlocks(text, "DD12V").compactMap { b -> DdicIndex? in
+                    let iname = xmlTag(b, "INDEXNAME").uppercased()
+                    if iname.isEmpty { return nil }
+                    return DdicIndex(name: iname, description: xmlTag(b, "DDTEXT"), fields: idxFields[iname] ?? [])
                 }
                 model.ddic[name] = DdicObject(
                     name: name, kind: isStru ? "STRU" : "TABL",
                     description: xmlTag(text, "DDTEXT"),
                     deliveryClass: xmlTag(text, "CONTFLAG"),
-                    fields: fields, domain: "", datatype: "", length: 0,
-                    fixedValues: [], ddl: fileMap[ddlPath] ?? "", filePath: path
+                    fields: fields, domain: "", datatype: isStru ? "STRU" : "TRANSP", length: 0,
+                    decimals: 0, outputLen: 0, lowercase: false, signFlag: false, valueTable: "",
+                    fixedValues: [],
+                    scrTextS: "", scrTextM: "", scrTextL: "", repText: "",
+                    scrLen1: "", scrLen2: "", scrLen3: "", headLen: "", refKind: "",
+                    rowType: "", rowKind: "", accessMode: "", keyDef: "", keyKind: "",
+                    tabArt: xmlTag(text, "TABART"), tabKat: xmlTag(text, "TABKAT"),
+                    bufAllow: xmlTag(text, "BUFALLOW"), exClass: xmlTag(text, "EXCLASS"),
+                    indexes: indexes,
+                    ddl: fileMap[ddlPath] ?? "", rawXml: text, filePath: path
                 )
             } else if low.hasSuffix(".dtel.xml") {
                 let name = xmlTag(text, "ROLLNAME").uppercased()
@@ -77,28 +100,71 @@ enum AbapParser {
                     description: xmlTag(text, "DDTEXT"),
                     deliveryClass: "", fields: [],
                     domain: xmlTag(text, "DOMNAME").uppercased(),
-                    datatype: "", length: 0, fixedValues: [], ddl: "", filePath: path
+                    datatype: xmlTag(text, "DATATYPE").uppercased(),
+                    length: Int(xmlTag(text, "LENG")) ?? 0,
+                    decimals: Int(xmlTag(text, "DECIMALS")) ?? 0,
+                    outputLen: Int(xmlTag(text, "OUTPUTLEN")) ?? 0,
+                    lowercase: xmlTag(text, "LOWERCASE").uppercased() == "X",
+                    signFlag: false, valueTable: "",
+                    fixedValues: [],
+                    scrTextS: xmlTag(text, "SCRTEXT_S"),
+                    scrTextM: xmlTag(text, "SCRTEXT_M"),
+                    scrTextL: xmlTag(text, "SCRTEXT_L"),
+                    repText: xmlTag(text, "REPTEXT"),
+                    scrLen1: xmlTag(text, "SCRLEN1"),
+                    scrLen2: xmlTag(text, "SCRLEN2"),
+                    scrLen3: xmlTag(text, "SCRLEN3"),
+                    headLen: xmlTag(text, "HEADLEN"),
+                    refKind: xmlTag(text, "REFKIND"),
+                    rowType: "", rowKind: "", accessMode: "", keyDef: "", keyKind: "",
+                    tabArt: "", tabKat: "", bufAllow: "", exClass: "",
+                    indexes: [], ddl: "", rawXml: text, filePath: path
                 )
             } else if low.hasSuffix(".doma.xml") {
                 let name = xmlTag(text, "DOMNAME").uppercased()
                 if name.isEmpty { continue }
-                let fvs = xmlBlocks(text, "DD07V").map { (xmlTag($0, "DOMVALUE_L"), xmlTag($0, "DDTEXT")) }
+                let dd01v = xmlBlocks(text, "DD01V").first ?? text
+                let fvs = xmlBlocks(text, "DD07V").map {
+                    DdicFixedValue(low: xmlTag($0, "DOMVALUE_L"), high: xmlTag($0, "DOMVALUE_H"), desc: xmlTag($0, "DDTEXT"))
+                }
                 model.ddic[name] = DdicObject(
                     name: name, kind: "DOMA",
-                    description: xmlTag(text, "DDTEXT"),
+                    description: xmlTag(dd01v, "DDTEXT"),
                     deliveryClass: "", fields: [], domain: "",
-                    datatype: xmlTag(text, "DATATYPE").uppercased(),
-                    length: Int(xmlTag(text, "LENG")) ?? 0,
-                    fixedValues: fvs, ddl: "", filePath: path
+                    datatype: xmlTag(dd01v, "DATATYPE").uppercased(),
+                    length: Int(xmlTag(dd01v, "LENG")) ?? 0,
+                    decimals: Int(xmlTag(dd01v, "DECIMALS")) ?? 0,
+                    outputLen: Int(xmlTag(dd01v, "OUTPUTLEN")) ?? 0,
+                    lowercase: xmlTag(dd01v, "LOWERCASE").uppercased() == "X",
+                    signFlag: xmlTag(dd01v, "SIGNFLAG").uppercased() == "X",
+                    valueTable: xmlTag(dd01v, "ENTITYTAB").uppercased(),
+                    fixedValues: fvs,
+                    scrTextS: "", scrTextM: "", scrTextL: "", repText: "",
+                    scrLen1: "", scrLen2: "", scrLen3: "", headLen: "", refKind: "",
+                    rowType: "", rowKind: "", accessMode: "", keyDef: "", keyKind: "",
+                    tabArt: "", tabKat: "", bufAllow: "", exClass: "",
+                    indexes: [], ddl: "", rawXml: text, filePath: path
                 )
             } else if low.hasSuffix(".ttyp.xml") {
                 let name = xmlTag(text, "TYPENAME").uppercased()
                 if name.isEmpty { continue }
+                let rowType = xmlTag(text, "ROWTYPE").uppercased()
                 model.ddic[name] = DdicObject(
                     name: name, kind: "TTYP",
                     description: xmlTag(text, "DDTEXT"),
-                    deliveryClass: "", fields: [], domain: xmlTag(text, "ROWTYPE").uppercased(),
-                    datatype: "TTYP", length: 0, fixedValues: [], ddl: "", filePath: path
+                    deliveryClass: "", fields: [], domain: rowType,
+                    datatype: xmlTag(text, "DATATYPE").uppercased().isEmpty ? "TTYP" : xmlTag(text, "DATATYPE").uppercased(),
+                    length: 0, decimals: 0, outputLen: 0, lowercase: false, signFlag: false, valueTable: "",
+                    fixedValues: [],
+                    scrTextS: "", scrTextM: "", scrTextL: "", repText: "",
+                    scrLen1: "", scrLen2: "", scrLen3: "", headLen: "", refKind: "",
+                    rowType: rowType,
+                    rowKind: xmlTag(text, "ROWKIND").uppercased(),
+                    accessMode: xmlTag(text, "ACCESSMODE").uppercased(),
+                    keyDef: xmlTag(text, "KEYDEF").uppercased(),
+                    keyKind: xmlTag(text, "KEYKIND").uppercased(),
+                    tabArt: "", tabKat: "", bufAllow: "", exClass: "",
+                    indexes: [], ddl: "", rawXml: text, filePath: path
                 )
             } else if low.hasSuffix(".ddls.asddls") {
                 let fname = URL(fileURLWithPath: path).lastPathComponent
@@ -106,9 +172,46 @@ enum AbapParser {
                 model.ddic[name] = DdicObject(
                     name: name, kind: "DDLS", description: "CDS Data Definition",
                     deliveryClass: "", fields: [], domain: "", datatype: "DDLS", length: 0,
-                    fixedValues: [], ddl: text, filePath: path
+                    decimals: 0, outputLen: 0, lowercase: false, signFlag: false, valueTable: "",
+                    fixedValues: [],
+                    scrTextS: "", scrTextM: "", scrTextL: "", repText: "",
+                    scrLen1: "", scrLen2: "", scrLen3: "", headLen: "", refKind: "",
+                    rowType: "", rowKind: "", accessMode: "", keyDef: "", keyKind: "",
+                    tabArt: "", tabKat: "", bufAllow: "", exClass: "",
+                    indexes: [], ddl: text, rawXml: "", filePath: path
                 )
             }
+        }
+
+        // 2b. Resolve inherited DDIC types/lengths/descriptions (DTEL -> DOMA, TABL/STRU fields -> DTEL/STRU/TTYP)
+        for (k, var d) in model.ddic where d.kind == "DTEL" {
+            if !d.domain.isEmpty, let dom = model.ddic[d.domain] {
+                if d.datatype.isEmpty { d.datatype = dom.datatype }
+                if d.length == 0 { d.length = dom.length }
+                if d.decimals == 0 { d.decimals = dom.decimals }
+                if d.outputLen == 0 { d.outputLen = dom.outputLen }
+                model.ddic[k] = d
+            }
+        }
+        for (k, var d) in model.ddic where d.kind == "TABL" || d.kind == "STRU" {
+            var resolved: [DdicField] = []
+            for f in d.fields {
+                var dt = f.datatype
+                var ln = f.length
+                var desc = f.description
+                if !f.rollname.isEmpty, let ref = model.ddic[f.rollname] {
+                    if dt.isEmpty { dt = ref.datatype.isEmpty ? ref.kind : ref.datatype }
+                    if ln == 0 { ln = ref.length }
+                    if desc.isEmpty { desc = ref.description }
+                }
+                resolved.append(DdicField(
+                    name: f.name, isKey: f.isKey, notNull: f.notNull,
+                    rollname: f.rollname, compType: f.compType,
+                    datatype: dt, length: ln, description: desc
+                ))
+            }
+            d.fields = resolved
+            model.ddic[k] = d
         }
         return model
     }
