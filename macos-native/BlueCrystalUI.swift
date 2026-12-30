@@ -2024,36 +2024,311 @@ struct Se09View: View {
 struct Se80View: View {
     @ObservedObject var app: SapAppState
     let theme: SapTheme
+    @State private var expandedGroups: Set<String> = ["CLAS", "INTF", "PROG", "DDIC", "TABL", "STRU", "TTYP", "DTEL", "DOMA", "DDLS"]
+    @State private var expandedClasses: Set<String> = []
+    @State private var scopeFilter: String = "ALL" // ALL | OO | DDIC | PROG
+
+    private var q: String { app.se80Filter.trimmingCharacters(in: .whitespaces).uppercased() }
+
+    private func matches(_ s: String) -> Bool { q.isEmpty || s.uppercased().contains(q) }
 
     var body: some View {
+        let classes = app.model.oo.values.filter { $0.kind == "CLAS" && (matches($0.name) || $0.methods.contains(where: { matches($0.name) })) }.sorted { $0.name < $1.name }
+        let intfs = app.model.oo.values.filter { $0.kind == "INTF" && (matches($0.name) || $0.methods.contains(where: { matches($0.name) })) }.sorted { $0.name < $1.name }
+        let progs = app.model.oo.values.filter { $0.kind == "PROG" && matches($0.name) }.sorted { $0.name < $1.name }
+        let ddicByKind: (String) -> [DdicObject] = { k in
+            app.model.ddic.values.filter { $0.kind == k && matches($0.name) }.sorted { $0.name < $1.name }
+        }
+        let tabls = ddicByKind("TABL")
+        let strus = ddicByKind("STRU")
+        let ttyps = ddicByKind("TTYP")
+        let dtels = ddicByKind("DTEL")
+        let domas = ddicByKind("DOMA")
+        let ddlss = ddicByKind("DDLS")
+        let totalDdic = tabls.count + strus.count + ttyps.count + dtels.count + domas.count + ddlss.count
+
         HSplitView {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Repository Browser (SE80)").font(.system(size: 11.5, weight: .bold)).foregroundColor(theme.muted)
-                TextField("Filter...", text: $app.se80Filter)
-                    .textFieldStyle(.plain).font(.system(size: 12, design: .monospaced)).foregroundColor(theme.fg)
-                    .padding(.horizontal, 6).padding(.vertical, 4)
-                    .background(theme.inputBg).overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(app.model.oo.keys.sorted().filter { app.se80Filter.isEmpty || $0.contains(app.se80Filter.uppercased()) }, id: \.self) { name in
-                            Button(action: {
-                                app.se24InputName = name
-                                app.openSe24Object(edit: false)
-                                app.tcode = .se24
-                            }) {
-                                HStack {
-                                    Image(systemName: "cube.box").foregroundColor(theme.primary)
-                                    Text(name).font(.system(size: 11.5, design: .monospaced)).foregroundColor(theme.fg)
-                                    Spacer()
-                                }.padding(.vertical, 3).padding(.horizontal, 6)
+            // LEFT PANE: Authentic SAP SE80 Repository Browser Tree
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "folder.fill.badge.gearshape").foregroundColor(theme.primary)
+                        Text("Repository Browser")
+                            .font(.system(size: 12, weight: .bold)).foregroundColor(theme.fg)
+                        Spacer()
+                        Button(action: {
+                            expandedGroups = ["CLAS", "INTF", "PROG", "DDIC", "TABL", "STRU", "TTYP", "DTEL", "DOMA", "DDLS"]
+                        }) { Image(systemName: "plus.square") }
+                            .buttonStyle(.plain).foregroundColor(theme.muted).help("Expand All")
+                        Button(action: {
+                            expandedGroups.removeAll()
+                            expandedClasses.removeAll()
+                        }) { Image(systemName: "minus.square") }
+                            .buttonStyle(.plain).foregroundColor(theme.muted).help("Collapse All")
+                    }
+
+                    Picker("", selection: $scopeFilter) {
+                        Text("Package (All Objects)").tag("ALL")
+                        Text("Classes & Interfaces").tag("OO")
+                        Text("Dictionary Objects").tag("DDIC")
+                        Text("Programs").tag("PROG")
+                    }
+                    .labelsHidden()
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundColor(theme.muted)
+                        TextField("Filter objects or methods...", text: $app.se80Filter)
+                            .textFieldStyle(.plain).font(.system(size: 11.5, design: .monospaced)).foregroundColor(theme.fg)
+                        if !app.se80Filter.isEmpty {
+                            Button(action: { app.se80Filter = "" }) {
+                                Image(systemName: "xmark.circle.fill").font(.system(size: 11)).foregroundColor(theme.muted)
                             }.buttonStyle(.plain)
                         }
                     }
+                    .padding(.horizontal, 6).padding(.vertical, 4)
+                    .background(theme.inputBg)
+                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(theme.border))
+                }
+                .padding(8)
+                .background(LinearGradient(colors: [theme.shellTop, theme.shellMid], startPoint: .top, endPoint: .bottom))
+                .overlay(Rectangle().frame(height: 1).foregroundColor(theme.border), alignment: .bottom)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 1) {
+                        // 1. CLASSES (Expandable -> Methods / Attributes / Interfaces)
+                        if (scopeFilter == "ALL" || scopeFilter == "OO") && !classes.isEmpty {
+                            se80FolderHeader(id: "CLAS", title: "Classes", count: classes.count, icon: "cube.box.fill", color: theme.primary, indent: 0)
+                            if expandedGroups.contains("CLAS") {
+                                ForEach(classes) { cls in
+                                    let clsExp = expandedClasses.contains(cls.name) || !q.isEmpty
+                                    let sel = app.se80SelectedNode == "CLAS:\(cls.name)"
+                                    HStack(spacing: 4) {
+                                        Button(action: { toggleClass(cls.name) }) {
+                                            Image(systemName: clsExp ? "chevron.down" : "chevron.right")
+                                                .font(.system(size: 9, weight: .bold))
+                                                .foregroundColor(theme.muted)
+                                                .frame(width: 12)
+                                        }.buttonStyle(.plain)
+                                        Image(systemName: "cube.box").font(.system(size: 11)).foregroundColor(theme.link)
+                                        Text(cls.name).font(.system(size: 11.5, weight: sel ? .bold : .regular, design: .monospaced)).foregroundColor(theme.fg).lineLimit(1)
+                                        Spacer()
+                                        Text("\(cls.methods.count)").font(.system(size: 10, design: .monospaced)).foregroundColor(theme.muted)
+                                    }
+                                    .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 3)
+                                    .background(sel ? theme.rowSelected : Color.clear)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { openOoInSe80(cls, edit: false) }
+                                    .onTapGesture(count: 2) { toggleClass(cls.name); openOoInSe80(cls, edit: false) }
+                                    .contextMenu {
+                                        Button("Display Class") { openOoInSe80(cls, edit: false) }
+                                        Button("Change Class") { openOoInSe80(cls, edit: true) }
+                                        Button("Test (F8)") {
+                                            openOoInSe80(cls, edit: false)
+                                            app.triggerExecuteF8()
+                                        }
+                                        Divider()
+                                        Button("Where-Used List") { app.runWhereUsed(symbol: cls.name) }
+                                    }
+
+                                    if clsExp {
+                                        // Methods child nodes
+                                        ForEach(cls.methods.filter { matches($0.name) || matches(cls.name) }) { m in
+                                            let msel = app.se80SelectedNode == "METH:\(cls.name):\(m.name)"
+                                            HStack(spacing: 5) {
+                                                Image(systemName: "function").font(.system(size: 10)).foregroundColor(theme.amber)
+                                                Text(m.name).font(.system(size: 11, design: .monospaced)).foregroundColor(theme.fg).lineLimit(1)
+                                                Spacer()
+                                            }
+                                            .padding(.leading, 34).padding(.trailing, 6).padding(.vertical, 2)
+                                            .background(msel ? theme.rowSelected : Color.clear)
+                                            .contentShape(Rectangle())
+                                            .onTapGesture { openMethodInSe80(cls: cls, method: m) }
+                                            .contextMenu {
+                                                Button("Display Source Code") { openMethodInSe80(cls: cls, method: m) }
+                                                if !m.code.isEmpty {
+                                                    Button("Test Method (F8)") {
+                                                        openOoInSe80(cls, edit: false)
+                                                        app.se24TestMethod = m.name
+                                                        app.se24ExecResult = nil
+                                                        app.se24TestMode = true
+                                                    }
+                                                }
+                                                Button("Where-Used List") { app.runWhereUsed(symbol: m.name) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 2. INTERFACES
+                        if (scopeFilter == "ALL" || scopeFilter == "OO") && !intfs.isEmpty {
+                            se80FolderHeader(id: "INTF", title: "Interfaces", count: intfs.count, icon: "point.3.connected.trianglepath.dotted", color: theme.primary, indent: 0)
+                            if expandedGroups.contains("INTF") {
+                                ForEach(intfs) { intf in
+                                    let sel = app.se80SelectedNode == "INTF:\(intf.name)"
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "circle.hexagongrid").font(.system(size: 11)).foregroundColor(theme.primary)
+                                        Text(intf.name).font(.system(size: 11.5, weight: sel ? .bold : .regular, design: .monospaced)).foregroundColor(theme.fg).lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .padding(.leading, 22).padding(.trailing, 6).padding(.vertical, 3)
+                                    .background(sel ? theme.rowSelected : Color.clear)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { openOoInSe80(intf, edit: false) }
+                                    .contextMenu {
+                                        Button("Display Interface") { openOoInSe80(intf, edit: false) }
+                                        Button("Where-Used List") { app.runWhereUsed(symbol: intf.name) }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 3. PROGRAMS
+                        if (scopeFilter == "ALL" || scopeFilter == "PROG") && !progs.isEmpty {
+                            se80FolderHeader(id: "PROG", title: "Programs", count: progs.count, icon: "doc.text.fill", color: theme.green, indent: 0)
+                            if expandedGroups.contains("PROG") {
+                                ForEach(progs) { prg in
+                                    let sel = app.se80SelectedNode == "PROG:\(prg.name)"
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "doc.plaintext").font(.system(size: 11)).foregroundColor(theme.green)
+                                        Text(prg.name).font(.system(size: 11.5, weight: sel ? .bold : .regular, design: .monospaced)).foregroundColor(theme.fg).lineLimit(1)
+                                        Spacer()
+                                    }
+                                    .padding(.leading, 22).padding(.trailing, 6).padding(.vertical, 3)
+                                    .background(sel ? theme.rowSelected : Color.clear)
+                                    .contentShape(Rectangle())
+                                    .onTapGesture { openProgInSe80(prg, edit: false) }
+                                    .contextMenu {
+                                        Button("Display Program") { openProgInSe80(prg, edit: false) }
+                                        Button("Change Program") { openProgInSe80(prg, edit: true) }
+                                        Button("Execute (F8)") {
+                                            openProgInSe80(prg, edit: false)
+                                            app.se38ExecResult = app.db.executeAbap(code: app.se38EditorText, inputs: [:])
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 4. DICTIONARY OBJECTS (DDIC)
+                        if (scopeFilter == "ALL" || scopeFilter == "DDIC") && totalDdic > 0 {
+                            se80FolderHeader(id: "DDIC", title: "Dictionary Objects", count: totalDdic, icon: "cylinder.split.1x2.fill", color: theme.amber, indent: 0)
+                            if expandedGroups.contains("DDIC") {
+                                se80DdicSubFolder(id: "TABL", title: "Database Tables", items: tabls, icon: "tablecells")
+                                se80DdicSubFolder(id: "STRU", title: "Structures", items: strus, icon: "list.bullet.rectangle")
+                                se80DdicSubFolder(id: "TTYP", title: "Table Types", items: ttyps, icon: "square.stack.3d.up")
+                                se80DdicSubFolder(id: "DTEL", title: "Data Elements", items: dtels, icon: "tag")
+                                se80DdicSubFolder(id: "DOMA", title: "Domains", items: domas, icon: "slider.horizontal.3")
+                                se80DdicSubFolder(id: "DDLS", title: "CDS Views", items: ddlss, icon: "eye")
+                            }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .background(theme.card)
+            }
+            .frame(minWidth: 255, idealWidth: 295, maxWidth: 380)
+            .overlay(Rectangle().frame(width: 1).foregroundColor(theme.border), alignment: .trailing)
+
+            // RIGHT PANE: Integrated Multi-Object Workbench (SE24 / SE11 / SE38)
+            Group {
+                if app.se80DetailPane == "SE11" {
+                    Se11View(app: app, theme: theme)
+                } else if app.se80DetailPane == "SE38" {
+                    Se38View(app: app, theme: theme)
+                } else {
+                    Se24View(app: app, theme: theme)
                 }
             }
-            .padding(10).frame(minWidth: 230, maxWidth: 300).background(theme.shellTop)
-            Se24View(app: app, theme: theme)
         }
+    }
+
+    private func se80FolderHeader(id: String, title: String, count: Int, icon: String, color: Color, indent: CGFloat) -> some View {
+        let open = expandedGroups.contains(id)
+        return Button(action: {
+            if open { expandedGroups.remove(id) } else { expandedGroups.insert(id) }
+        }) {
+            HStack(spacing: 5) {
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .bold)).foregroundColor(theme.muted).frame(width: 12)
+                Image(systemName: icon).font(.system(size: 11)).foregroundColor(color)
+                Text(title).font(.system(size: 11.5, weight: .bold)).foregroundColor(theme.fg)
+                Spacer()
+                Text("\(count)").font(.system(size: 10, design: .monospaced)).foregroundColor(theme.muted)
+            }
+            .padding(.leading, 8 + indent).padding(.trailing, 8).padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func se80DdicSubFolder(id: String, title: String, items: [DdicObject], icon: String) -> some View {
+        if !items.isEmpty {
+            se80FolderHeader(id: id, title: title, count: items.count, icon: icon, color: theme.link, indent: 12)
+            if expandedGroups.contains(id) {
+                ForEach(items) { d in
+                    let sel = app.se80SelectedNode == "DDIC:\(d.name)"
+                    HStack(spacing: 5) {
+                        Image(systemName: icon).font(.system(size: 10)).foregroundColor(theme.link)
+                        Text(d.name).font(.system(size: 11, weight: sel ? .bold : .regular, design: .monospaced)).foregroundColor(theme.fg).lineLimit(1)
+                        Spacer()
+                    }
+                    .padding(.leading, 36).padding(.trailing, 6).padding(.vertical, 2.5)
+                    .background(sel ? theme.rowSelected : Color.clear)
+                    .contentShape(Rectangle())
+                    .onTapGesture { openDdicInSe80(d) }
+                    .contextMenu {
+                        Button("Display \(d.kind)") { openDdicInSe80(d) }
+                        if d.kind == "TABL" {
+                            Button("Table Contents (SE16N)") {
+                                app.se16TableName = d.name
+                                app.se16ShowResults = false
+                                app.tcode = .se16n
+                            }
+                        }
+                        Button("Where-Used List") { app.runWhereUsed(symbol: d.name) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func toggleClass(_ name: String) {
+        if expandedClasses.contains(name) { expandedClasses.remove(name) } else { expandedClasses.insert(name) }
+    }
+
+    private func openOoInSe80(_ obj: AbapObject, edit: Bool) {
+        app.se80SelectedNode = "\(obj.kind):\(obj.name)"
+        app.se80DetailPane = "SE24"
+        app.se24InputName = obj.name
+        app.openSe24Object(edit: edit)
+    }
+
+    private func openMethodInSe80(cls: AbapObject, method: AbapMethod) {
+        app.se80SelectedNode = "METH:\(cls.name):\(method.name)"
+        app.se80DetailPane = "SE24"
+        app.se24InputName = cls.name
+        app.openSe24Object(edit: false)
+        app.openSe24Method(method)
+    }
+
+    private func openProgInSe80(_ prg: AbapObject, edit: Bool) {
+        app.se80SelectedNode = "PROG:\(prg.name)"
+        app.se80DetailPane = "SE38"
+        app.se38InputName = prg.name
+        app.se38EditorText = prg.fullSource
+        app.se38EditMode = edit
+        app.se38InObject = true
+        app.setStatus("Displayed program \(prg.name) in SE80.")
+    }
+
+    private func openDdicInSe80(_ d: DdicObject) {
+        app.se80SelectedNode = "DDIC:\(d.name)"
+        app.se80DetailPane = "SE11"
+        app.se11InputName = d.name
+        app.se11InObject = true
+        app.setStatus("Displayed \(d.kind) \(d.name) in SE80.")
     }
 }
 
