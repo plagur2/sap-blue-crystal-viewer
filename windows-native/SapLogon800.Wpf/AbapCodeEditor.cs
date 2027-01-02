@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
@@ -9,14 +10,20 @@ using SapLogon800.Core;
 namespace SapLogon800.Wpf;
 
 /// <summary>
-/// Native WPF RichTextBox with live SAP Blue Crystal (Light & Dark) ABAP syntax highlighting,
-/// double-click forward navigation (extracting CLASS=> / var-> qualifiers), and JumpToLine.
+/// Native WPF SAP Front-End ABAP Editor with synchronized Line-Number Gutter,
+/// live SAP Blue Crystal (Light & Dark) syntax highlighting, double-click forward
+/// navigation (CLASS=> / var-> aware), and JumpToLine.
 /// </summary>
-public sealed class AbapCodeEditor : RichTextBox
+public sealed class AbapCodeEditor : Border
 {
     private static readonly Regex WordRx = new(@"\b[A-Za-z_][A-Za-z0-9_-]*\b", RegexOptions.Compiled);
     private static readonly Regex NumRx = new(@"\b\d+\b", RegexOptions.Compiled);
     private static readonly Regex StrRx = new(@"'(?:''|[^'])*'|\|(?:\\.|[^|])*\|", RegexOptions.Compiled);
+
+    private readonly RichTextBox _rtb = new();
+    private readonly TextBlock _gutterText = new();
+    private readonly ScrollViewer _gutterScroll = new();
+    private readonly Border _gutterBorder = new();
 
     private bool _suppressTextChanged;
     private bool _isDarkMode;
@@ -27,31 +34,71 @@ public sealed class AbapCodeEditor : RichTextBox
 
     public AbapCodeEditor()
     {
-        FontFamily = SapTheme.MonoFont;
-        FontSize = 12.5;
-        AcceptsReturn = true;
-        AcceptsTab = true;
-        VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
         BorderThickness = new Thickness(1);
-        Padding = new Thickness(6);
-        Document.PageWidth = 2400; // Prevent soft wrap for horizontal scrolling
 
-        TextChanged += OnEditorTextChanged;
-        PreviewMouseDoubleClick += OnPreviewMouseDoubleClick;
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        // Authentic SAP ABAP Editor Line-Number Gutter
+        _gutterText.FontFamily = SapTheme.MonoFont;
+        _gutterText.FontSize = 12;
+        _gutterText.LineHeight = 17;
+        _gutterText.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        _gutterText.TextAlignment = TextAlignment.Right;
+        _gutterText.Padding = new Thickness(4, 6, 8, 6);
+
+        _gutterScroll.Content = _gutterText;
+        _gutterScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+        _gutterScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden;
+        _gutterScroll.IsHitTestVisible = false;
+
+        _gutterBorder.BorderThickness = new Thickness(0, 0, 1, 0);
+        _gutterBorder.Child = _gutterScroll;
+        Grid.SetColumn(_gutterBorder, 0);
+        grid.Children.Add(_gutterBorder);
+
+        // Native RichTextBox code surface
+        _rtb.FontFamily = SapTheme.MonoFont;
+        _rtb.FontSize = 12.5;
+        _rtb.AcceptsReturn = true;
+        _rtb.AcceptsTab = true;
+        _rtb.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        _rtb.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+        _rtb.BorderThickness = new Thickness(0);
+        _rtb.Padding = new Thickness(6, 5, 6, 6);
+        _rtb.Document.PageWidth = 2400;
+        _rtb.TextChanged += OnEditorTextChanged;
+        _rtb.PreviewMouseDoubleClick += OnPreviewMouseDoubleClick;
+        _rtb.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, e) =>
+        {
+            _gutterScroll.ScrollToVerticalOffset(e.VerticalOffset);
+        }));
+
+        Grid.SetColumn(_rtb, 1);
+        grid.Children.Add(_rtb);
+
+        Child = grid;
     }
 
     public void Configure(string source, bool isEditable, bool isDarkMode, SapTheme theme)
     {
-        IsReadOnly = !isEditable;
+        _rtb.IsReadOnly = !isEditable;
         _isDarkMode = isDarkMode;
         BorderBrush = theme.Border;
-        Background = isDarkMode
-            ? new SolidColorBrush(isEditable ? Color.FromRgb(22, 32, 45) : Color.FromRgb(18, 27, 38))
-            : new SolidColorBrush(isEditable ? Colors.White : Color.FromRgb(249, 252, 255));
-        CaretBrush = isDarkMode ? Brushes.White : Brushes.Black;
 
-        if (_currentText != source || Document.Blocks.Count == 0)
+        _gutterBorder.Background = isDarkMode
+            ? new SolidColorBrush(Color.FromRgb(22, 33, 46))
+            : new SolidColorBrush(Color.FromRgb(236, 243, 250));
+        _gutterBorder.BorderBrush = theme.GridLine;
+        _gutterText.Foreground = theme.Muted;
+
+        _rtb.Background = isDarkMode
+            ? new SolidColorBrush(isEditable ? Color.FromRgb(18, 28, 40) : Color.FromRgb(16, 24, 34))
+            : new SolidColorBrush(isEditable ? Colors.White : Color.FromRgb(250, 252, 255));
+        _rtb.CaretBrush = isDarkMode ? Brushes.White : Brushes.Black;
+
+        if (_currentText != source || _rtb.Document.Blocks.Count == 0)
         {
             _currentText = source;
             RenderHighlighted(source);
@@ -62,17 +109,29 @@ public sealed class AbapCodeEditor : RichTextBox
     {
         if (targetLine <= 0) return;
         int idx = 1;
-        foreach (var block in Document.Blocks)
+        foreach (var block in _rtb.Document.Blocks)
         {
             if (idx == targetLine && block is Paragraph p)
             {
                 p.BringIntoView();
-                Selection.Select(p.ContentStart, p.ContentEnd);
-                Focus();
+                _rtb.Selection.Select(p.ContentStart, p.ContentEnd);
+                _rtb.Focus();
                 return;
             }
             idx++;
         }
+    }
+
+    private void UpdateGutter(int lineCount)
+    {
+        int total = Math.Max(1, lineCount);
+        var sb = new StringBuilder(total * 5);
+        for (int i = 1; i <= total; i++)
+        {
+            if (i > 1) sb.Append('\n');
+            sb.Append(i);
+        }
+        _gutterText.Text = sb.ToString();
     }
 
     private void OnEditorTextChanged(object sender, TextChangedEventArgs e)
@@ -82,6 +141,7 @@ public sealed class AbapCodeEditor : RichTextBox
         if (plain != _currentText)
         {
             _currentText = plain;
+            UpdateGutter(plain.Split('\n').Length);
             SourceChanged?.Invoke(plain);
         }
     }
@@ -89,21 +149,19 @@ public sealed class AbapCodeEditor : RichTextBox
     private string ExtractPlainText()
     {
         var lines = new List<string>();
-        foreach (var block in Document.Blocks)
+        foreach (var block in _rtb.Document.Blocks)
         {
             if (block is Paragraph p)
-            {
                 lines.Add(new TextRange(p.ContentStart, p.ContentEnd).Text);
-            }
         }
         return string.Join("\n", lines);
     }
 
     private void OnPreviewMouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (!IsReadOnly && (Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
-        var pt = e.GetPosition(this);
-        var ptr = GetPositionFromPoint(pt, true);
+        if (!_rtb.IsReadOnly && (Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
+        var pt = e.GetPosition(_rtb);
+        var ptr = _rtb.GetPositionFromPoint(pt, true);
         if (ptr?.Paragraph == null) return;
 
         var lineText = new TextRange(ptr.Paragraph.ContentStart, ptr.Paragraph.ContentEnd).Text;
@@ -155,13 +213,16 @@ public sealed class AbapCodeEditor : RichTextBox
                 FontFamily = SapTheme.MonoFont,
                 FontSize = 12.5,
                 PageWidth = 2400,
-                LineHeight = 17
+                LineHeight = 17,
+                LineStackingStrategy = LineStackingStrategy.BlockLineHeight
             };
 
             var lines = source.Replace("\r\n", "\n").Split('\n');
+            UpdateGutter(lines.Length);
+
             foreach (var line in lines)
             {
-                var p = new Paragraph { Margin = new Thickness(0) };
+                var p = new Paragraph { Margin = new Thickness(0), LineHeight = 17 };
                 var trimmed = line.TrimStart();
                 if (trimmed.StartsWith('*') || trimmed.StartsWith('"'))
                 {
@@ -169,7 +230,6 @@ public sealed class AbapCodeEditor : RichTextBox
                 }
                 else
                 {
-                    // Find inline comment start outside quotes
                     int codeLen = line.Length;
                     bool inSq = false, inPipe = false;
                     for (int i = 0; i < line.Length; i++)
@@ -183,14 +243,12 @@ public sealed class AbapCodeEditor : RichTextBox
                     var codePart = line[..codeLen];
                     AppendHighlightedCode(p, codePart, baseBrush, kwBrush, strBrush, numBrush);
                     if (codeLen < line.Length)
-                    {
                         p.Inlines.Add(new Run(line[codeLen..]) { Foreground = cmtBrush });
-                    }
                 }
                 doc.Blocks.Add(p);
             }
 
-            Document = doc;
+            _rtb.Document = doc;
         }
         finally
         {
@@ -207,7 +265,6 @@ public sealed class AbapCodeEditor : RichTextBox
         Brush numBrush)
     {
         if (string.IsNullOrEmpty(code)) return;
-        // Collect non-overlapping spans: strings > numbers > keywords
         var spans = new List<(int Start, int Length, Brush Brush, bool Bold)>();
 
         foreach (Match m in StrRx.Matches(code))

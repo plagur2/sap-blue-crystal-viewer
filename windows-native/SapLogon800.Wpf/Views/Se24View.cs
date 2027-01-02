@@ -111,29 +111,30 @@ public static class Se24View
     {
         var dock = new DockPanel();
 
-        // Authentic Flat SAP Application Toolbar
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 3, 8, 3) };
-        bar.Children.Add(SapUi.MakeToolbarButton(app.Se24EditMode ? "Display <-> Change (Active)" : "Display <-> Change (Ctrl+F1)", theme, () =>
-        {
-            app.Se24EditMode = !app.Se24EditMode;
-            app.SetStatus($"{(app.Se24EditMode ? "Change" : "Display")} mode for {obj.Name}.");
-        }, active: app.Se24EditMode));
+        // Authentic Flat SAP Application Toolbar with crisp vector SAP icons
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 2, 8, 2) };
+        bar.Children.Add(SapUi.MakeVectorToolbarButton(app.Se24EditMode ? SapIcons.Display(theme) : SapIcons.Change(theme),
+            app.Se24EditMode ? "Display" : "Change", theme, () =>
+            {
+                app.Se24EditMode = !app.Se24EditMode;
+                app.SetStatus($"{(app.Se24EditMode ? "Change" : "Display")} mode for {obj.Name}.");
+            }, active: app.Se24EditMode, tooltip: "Display <-> Change (Ctrl+F1)"));
         bar.Children.Add(SapUi.MakeToolbarSeparator(theme));
-        bar.Children.Add(SapUi.MakeToolbarButton("Check (Ctrl+F2)", theme, () => _ = app.CheckSe24Syntax()));
-        bar.Children.Add(SapUi.MakeToolbarButton("Activate (Ctrl+F3)", theme, () =>
+        bar.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.Check(theme), "Check", theme, () => _ = app.CheckSe24Syntax(), tooltip: "Syntax Check (Ctrl+F2)"));
+        bar.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.Activate(theme), "Activate", theme, () =>
         {
             if (app.CheckSe24Syntax())
             {
                 app.SaveActiveSe24Edit();
                 app.SetStatus($"Activated {obj.Name} (Ctrl+F3).");
             }
-        }));
+        }, tooltip: "Activate (Ctrl+F3)"));
         bar.Children.Add(SapUi.MakeToolbarSeparator(theme));
-        bar.Children.Add(SapUi.MakeToolbarButton("▶ Test (F8)", theme, () => app.TriggerExecuteF8()));
-        bar.Children.Add(SapUi.MakeToolbarButton("ABAP Unit (Ctrl+Shift+F10)", theme, () => app.RunAbapUnitTestsForActiveClass()));
+        bar.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.Execute(theme), "Test (F8)", theme, () => app.TriggerExecuteF8(), tooltip: "Test Class (F8)"));
+        bar.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.UnitTest(theme), "ABAP Unit", theme, () => app.RunAbapUnitTestsForActiveClass(), tooltip: "Run ABAP Unit Tests (Ctrl+Shift+F10)"));
         bar.Children.Add(SapUi.MakeToolbarSeparator(theme));
-        bar.Children.Add(SapUi.MakeToolbarButton("Where-Used", theme, () => app.RunWhereUsed(obj.Name)));
-        bar.Children.Add(SapUi.MakeToolbarButton(app.DebuggerArmed ? "/h Armed ●" : "/h Debugger", theme, () => app.ExecuteOkCode("/h"), active: app.DebuggerArmed));
+        bar.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.Find(theme), "Where-Used", theme, () => app.RunWhereUsed(obj.Name), tooltip: "Where-Used List (Ctrl+Shift+F3)"));
+        bar.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.Debugger(theme), app.DebuggerArmed ? "/h Armed" : "/h", theme, () => app.ExecuteOkCode("/h"), active: app.DebuggerArmed, tooltip: "Switch On/Off ABAP Debugger (/h)"));
 
         var barBorder = new Border
         {

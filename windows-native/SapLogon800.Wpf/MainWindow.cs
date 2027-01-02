@@ -267,14 +267,14 @@ public sealed class MainWindow : Window
             Child = BuildSapMenuBar(theme)
         });
 
-        // 0b. Authentic SAP Standard Toolbar
-        var toolbarDock = new DockPanel { Margin = new Thickness(8, 4, 8, 4) };
+        // 0b. Authentic SAP GUI 8.00 Standard Toolbar (32px, crisp vector icons, zero emojis)
+        var toolbarDock = new DockPanel { Margin = new Thickness(8, 3, 8, 3) };
 
-        // Right-side: Repository Selector + Open Folder + Reload + Customize Local Layout (Alt+F12)
+        // Right-side: Repository Connection + Open Local Folder + Reload + Customize Local Layout (Alt+F12)
         var rightTools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var repoCombo = new ComboBox
         {
-            Width = 230,
+            Width = 235,
             Height = 22,
             FontFamily = SapTheme.UiFont,
             FontSize = 11,
@@ -293,44 +293,27 @@ public sealed class MainWindow : Window
             }
         };
         rightTools.Children.Add(repoCombo);
-        rightTools.Children.Add(new Border { Width = 4 });
-        rightTools.Children.Add(SapUi.MakeIconButton("📂", theme.Amber, theme, "Open Local ABAP Repository Folder", OpenLocalFolderDialog));
         rightTools.Children.Add(new Border { Width = 3 });
-        rightTools.Children.Add(SapUi.MakeIconButton("↻", theme.Primary, theme, "Reload Repository", () => _ = _app.SelectRepoAsync(_app.SelectedRepoFullName)));
+        rightTools.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.Folder(theme), null, theme, OpenLocalFolderDialog, tooltip: "Open Local ABAP Repository Folder"));
+        rightTools.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.Refresh(theme), null, theme, () => _ = _app.SelectRepoAsync(_app.SelectedRepoFullName), tooltip: "Reload Repository"));
         rightTools.Children.Add(SapUi.MakeToolbarSeparator(theme));
-        rightTools.Children.Add(SapUi.MakeIconButton(_app.IsDarkMode ? "☀" : "☾", theme.Primary, theme, "Customize Local Layout (Alt+F12): Toggle Light/Dark Blue Crystal", () =>
+        rightTools.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.LocalLayout(theme), null, theme, () =>
         {
             _app.IsDarkMode = !_app.IsDarkMode;
             _app.NotifyChanged();
-        }));
+        }, tooltip: "Customize Local Layout (Alt+F12): Toggle Blue Crystal Light / Dark"));
         DockPanel.SetDock(rightTools, Dock.Right);
         toolbarDock.Children.Add(rightTools);
 
-        // Left-side: Classic SAP Enter Circle + OK-Code Command Field + TCode Dropdown + Standard SAP Icons
+        // Left-side: Classic SAP Enter Circle + OK-Code Command Field + History Dropdown + Standard SAP Icons
         var leftTools = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-        // Green Enter checkmark circle
-        var enterBtn = new Button
-        {
-            Content = "✓",
-            Width = 22,
-            Height = 22,
-            Foreground = Brushes.White,
-            Background = theme.Green,
-            BorderBrush = theme.Green,
-            BorderThickness = new Thickness(1),
-            FontWeight = FontWeights.Bold,
-            FontSize = 11.5,
-            Cursor = Cursors.Hand,
-            ToolTip = "Enter / Execute Command"
-        };
-        enterBtn.Click += (_, _) => _app.ExecuteOkCode(_okCodeBox?.Text ?? "");
-        leftTools.Children.Add(enterBtn);
+        leftTools.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.EnterCircle(theme), null, theme, () => _app.ExecuteOkCode(_okCodeBox?.Text ?? ""), tooltip: "Enter / Execute Command"));
         leftTools.Children.Add(new Border { Width = 2 });
 
-        // OK-Code box + History dropdown button
+        // Recessed SAP OK-Code Command Field + dropdown arrow
         var okGroup = new StackPanel { Orientation = Orientation.Horizontal };
-        _okCodeBox = SapUi.MakeTextBox(_app.OkCodeInput, theme, 154, mono: true,
+        _okCodeBox = SapUi.MakeTextBox(_app.OkCodeInput, theme, 166, mono: true,
             onTextChanged: v => _app.OkCodeInput = v,
             onEnter: () => _app.ExecuteOkCode(_okCodeBox?.Text ?? ""));
         _okCodeBox.BorderThickness = new Thickness(0);
@@ -345,7 +328,7 @@ public sealed class MainWindow : Window
             mi.Click += (_, _) => _app.ExecuteOkCode(c);
             histMenu.Items.Add(mi);
         }
-        var dropBtn = SapUi.MakeIconButton("▾", theme.Muted, theme, "Transaction History / Quick T-Codes", () =>
+        var dropBtn = SapUi.MakeIconButton("▾", theme.Muted, theme, "Command Field History / Quick T-Codes", () =>
         {
             histMenu.Placement = PlacementMode.Bottom;
             histMenu.IsOpen = true;
@@ -363,32 +346,21 @@ public sealed class MainWindow : Window
         });
 
         leftTools.Children.Add(SapUi.MakeToolbarSeparator(theme));
-
-        // Authentic SAP Standard Function Icons: Save | Back | Exit | Cancel | Execute | Where-Used
-        leftTools.Children.Add(SapUi.MakeIconButton("💾", theme.Primary, theme, "Save (Ctrl+S)", () =>
+        leftTools.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.Save(theme), null, theme, () =>
         {
             if (_app.TCode == SapTCode.Se24 && _app.Se24InObject) _app.SaveActiveSe24Edit();
             else if (_app.TCode == SapTCode.Se38 && _app.Se38InObject) _app.SaveActiveSe38Edit();
-        }));
-        leftTools.Children.Add(SapUi.MakeToolbarSeparator(theme));
-        leftTools.Children.Add(SapUi.MakeIconButton("←", theme.Green, theme, "Back (F3)", () => _app.GoBack(), circular: true));
-        leftTools.Children.Add(new Border { Width = 3 });
-        leftTools.Children.Add(SapUi.MakeIconButton("↑", theme.Amber, theme, "Exit to SAP Easy Access (Shift+F3 / /n)", () => _app.ExecuteOkCode("/n"), circular: true));
-        leftTools.Children.Add(new Border { Width = 3 });
-        leftTools.Children.Add(SapUi.MakeIconButton("✕", theme.Red, theme, "Cancel (F12)", () => _app.GoBack(), circular: true));
-        leftTools.Children.Add(SapUi.MakeToolbarSeparator(theme));
-        leftTools.Children.Add(SapUi.MakeIconButton("▶", theme.Green, theme, "Execute / Test (F8)", () => _app.TriggerExecuteF8()));
-        leftTools.Children.Add(new Border { Width = 3 });
-        leftTools.Children.Add(SapUi.MakeIconButton("🔍", theme.Primary, theme, "Where-Used List (Ctrl+Shift+F3)", () => _app.RunWhereUsed(_app.Se24ActiveMethod ?? _app.Se24InputName)));
-        leftTools.Children.Add(SapUi.MakeToolbarSeparator(theme));
+        }, tooltip: "Save (Ctrl+S)"));
 
-        // Compact SAP Quick-Launch Favorites Strip (subtle toolbar buttons, not loud blue pills)
-        foreach (var tx in new[] { SapTCode.EasyAccess, SapTCode.Se24, SapTCode.Se11, SapTCode.Se16n, SapTCode.Se38, SapTCode.Se37, SapTCode.Se18, SapTCode.Se91, SapTCode.Se09, SapTCode.Se80 })
-        {
-            var code = tx.ToCode();
-            var label = tx == SapTCode.EasyAccess ? "Easy Access" : code;
-            leftTools.Children.Add(SapUi.MakeToolbarButton(label, theme, () => _app.ExecuteOkCode(tx == SapTCode.EasyAccess ? "/n" : "/n" + code), active: _app.TCode == tx));
-        }
+        leftTools.Children.Add(SapUi.MakeToolbarSeparator(theme));
+        leftTools.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.BackCircle(theme), null, theme, () => _app.GoBack(), tooltip: "Back (F3)"));
+        leftTools.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.ExitCircle(theme), null, theme, () => _app.ExecuteOkCode("/n"), tooltip: "Exit to SAP Easy Access (Shift+F3)"));
+        leftTools.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.CancelCircle(theme), null, theme, () => _app.GoBack(), tooltip: "Cancel (F12)"));
+
+        leftTools.Children.Add(SapUi.MakeToolbarSeparator(theme));
+        leftTools.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.Find(theme), null, theme, () => _app.RunWhereUsed(_app.Se24ActiveMethod ?? _app.Se24InputName), tooltip: "Find / Where-Used (Ctrl+Shift+F3)"));
+        leftTools.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.Execute(theme), null, theme, () => _app.TriggerExecuteF8(), tooltip: "Execute / Test (F8)"));
+        leftTools.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.Debugger(theme), null, theme, () => _app.ExecuteOkCode("/h"), active: _app.DebuggerArmed, tooltip: "Switch On/Off ABAP Debugger (/h)"));
 
         toolbarDock.Children.Add(leftTools);
         topChrome.Children.Add(new Border

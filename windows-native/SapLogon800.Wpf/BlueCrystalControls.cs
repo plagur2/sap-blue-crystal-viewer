@@ -83,14 +83,44 @@ public static class SapUi
         return btn;
     }
 
+    public static Button MakeVectorToolbarButton(UIElement icon, string? label, SapTheme theme, Action onClick, bool active = false, string? tooltip = null)
+    {
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        sp.Children.Add(icon);
+        if (!string.IsNullOrEmpty(label))
+        {
+            sp.Children.Add(new TextBlock
+            {
+                Text = label,
+                FontFamily = SapTheme.UiFont,
+                FontSize = 11.5,
+                FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = active ? theme.Primary : theme.Fg,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(5, 0, 0, 0)
+            });
+        }
+        var btn = new Button
+        {
+            Content = sp,
+            Background = active ? theme.HoverBg : Brushes.Transparent,
+            BorderBrush = active ? theme.Primary : Brushes.Transparent,
+            BorderThickness = new Thickness(1),
+            Padding = string.IsNullOrEmpty(label) ? new Thickness(4, 3, 4, 3) : new Thickness(6, 2, 7, 2),
+            MinHeight = 23,
+            Cursor = Cursors.Hand,
+            Template = BuildSapToolbarButtonTemplate(theme, active)
+        };
+        if (!string.IsNullOrEmpty(tooltip)) btn.ToolTip = tooltip;
+        btn.Click += (_, _) => onClick();
+        return btn;
+    }
+
     public static Button MakeF4Button(SapTheme theme, Action onClick, string tooltip = "Value Help (F4)")
     {
         var btn = new Button
         {
-            Content = "⊞",
-            FontFamily = SapTheme.UiFont,
-            FontSize = 11,
-            Foreground = theme.Primary,
+            Content = SapIcons.F4Help(theme, 12),
             Background = theme.ButtonBrush,
             BorderBrush = theme.InputBorder,
             BorderThickness = new Thickness(0, 1, 1, 1),

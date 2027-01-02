@@ -438,36 +438,80 @@ public static class SapEasyAccessView
 {
     public static UIElement Build(SapAppState app, SapTheme theme)
     {
+        var outer = new DockPanel();
+
+        // Authentic SAP Easy Access Application Toolbar
+        var appBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 2, 8, 2) };
+        foreach (var (code, tip) in new[] {
+            ("SE24", "Class Builder"),
+            ("SE11", "ABAP Dictionary"),
+            ("SE16N", "General Table Display"),
+            ("SE38", "ABAP Editor"),
+            ("SE37", "Function Builder"),
+            ("SE18", "BAdI Builder"),
+            ("SE91", "Message Maintenance"),
+            ("SE09", "Transport Organizer"),
+            ("SE80", "Object Navigator")
+        })
+        {
+            var c = code;
+            appBar.Children.Add(SapUi.MakeVectorToolbarButton(SapIcons.TxNode(theme, 13), c, theme, () => app.ExecuteOkCode("/n" + c), tooltip: $"{c} — {tip}"));
+        }
+        var appBarBorder = new Border
+        {
+            Background = theme.HeaderBrush,
+            BorderBrush = theme.Border,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = appBar
+        };
+        DockPanel.SetDock(appBarBorder, Dock.Top);
+        outer.Children.Add(appBarBorder);
+
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(430) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        // Left: Authentic SAP Easy Access TreeView (Favorites + SAP Menu)
+        // Left: Authentic SAP Easy Access TreeView with crisp vector folder & transaction icons
         var tree = new TreeView
         {
             Background = theme.Card,
             BorderBrush = theme.Border,
             BorderThickness = new Thickness(0, 0, 1, 0),
-            Padding = new Thickness(8),
+            Padding = new Thickness(8, 6, 8, 8),
             FontFamily = SapTheme.UiFont,
-            FontSize = 12
+            FontSize = 11.5
         };
 
-        TreeViewItem MakeFolder(string title, bool expanded = true) => new()
+        TreeViewItem MakeFolder(string title, bool expanded = true)
         {
-            Header = $"📁  {title}",
-            IsExpanded = expanded,
-            Foreground = theme.Fg,
-            FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 2, 0, 2)
-        };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            sp.Children.Add(SapIcons.Folder(theme, 13));
+            sp.Children.Add(new TextBlock
+            {
+                Text = title,
+                Foreground = theme.Fg,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            return new TreeViewItem { Header = sp, IsExpanded = expanded, Margin = new Thickness(0, 1, 0, 1) };
+        }
 
         TreeViewItem MakeTx(string code, string desc)
         {
             var sp = new StackPanel { Orientation = Orientation.Horizontal };
-            sp.Children.Add(new TextBlock { Text = "▸ ", Foreground = theme.Primary, FontWeight = FontWeights.Bold });
-            sp.Children.Add(new TextBlock { Text = code, FontFamily = SapTheme.MonoFont, FontWeight = FontWeights.Bold, Foreground = theme.Link, Width = 64 });
-            sp.Children.Add(new TextBlock { Text = desc, Foreground = theme.Fg });
+            sp.Children.Add(SapIcons.TxNode(theme, 12));
+            sp.Children.Add(new TextBlock
+            {
+                Text = code,
+                FontFamily = SapTheme.MonoFont,
+                FontWeight = FontWeights.Bold,
+                Foreground = theme.Link,
+                Width = 60,
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            sp.Children.Add(new TextBlock { Text = desc, Foreground = theme.Fg, VerticalAlignment = VerticalAlignment.Center });
             var item = new TreeViewItem { Header = sp, Cursor = System.Windows.Input.Cursors.Hand, Padding = new Thickness(2, 2, 4, 2) };
             item.MouseDoubleClick += (_, e) => { app.ExecuteOkCode("/n" + code); e.Handled = true; };
             item.KeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Enter) { app.ExecuteOkCode("/n" + code); e.Handled = true; } };
@@ -506,57 +550,54 @@ public static class SapEasyAccessView
         Grid.SetColumn(tree, 0);
         grid.Children.Add(tree);
 
-        // Right: Classic SAP Blue Crystal System Info Watermark Pane
-        var rightHost = new StackPanel
-        {
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var logoBadge = new Border
-        {
-            Background = theme.PrimaryButtonBrush,
-            CornerRadius = new CornerRadius(3),
-            Padding = new Thickness(18, 8, 18, 8),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 14),
-            Child = new TextBlock
-            {
-                Text = "SAP  Logon 800",
-                FontFamily = SapTheme.UiFont,
-                FontSize = 24,
-                FontWeight = FontWeights.Bold,
-                Foreground = Brushes.White
-            }
-        };
-        rightHost.Children.Add(logoBadge);
-        rightHost.Children.Add(new TextBlock
-        {
-            Text = "Blue Crystal Native Workbench • Windows WPF + SQLite 3",
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = theme.Fg,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 6)
-        });
-        rightHost.Children.Add(new TextBlock
-        {
-            Text = $"System: S4H   |   Client: 800   |   User: DEVELOPER   |   SQLite {app.Db.SqliteVersion}",
-            FontFamily = SapTheme.MonoFont,
-            FontSize = 11.5,
-            Foreground = theme.Muted,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 12)
-        });
-        rightHost.Children.Add(new TextBlock
-        {
-            Text = "Double-click any transaction in the SAP Menu tree or enter a T-Code in the Command Field (Ctrl+K).",
-            FontSize = 11.5,
-            Foreground = theme.Muted,
-            HorizontalAlignment = HorizontalAlignment.Center
-        });
+        // Right: Iconic SAP Blue Crystal Geometric Crystal Facet Wallpaper + Classic SAP Parallelogram Logo
+        var rightCanvas = new Grid { ClipToBounds = true };
+        var facetCanvas = new Canvas { IsHitTestVisible = false };
+        var f1 = new SolidColorBrush(theme.Dark ? Color.FromArgb(40, 58, 160, 240) : Color.FromArgb(45, 0, 124, 192));
+        var f2 = new SolidColorBrush(theme.Dark ? Color.FromArgb(24, 108, 194, 255) : Color.FromArgb(30, 88, 165, 224));
+        var f3 = new SolidColorBrush(theme.Dark ? Color.FromArgb(32, 36, 120, 196) : Color.FromArgb(35, 160, 206, 240));
+        facetCanvas.Children.Add(new System.Windows.Shapes.Polygon { Points = new PointCollection { new(0, 0), new(520, 0), new(220, 420), new(0, 260) }, Fill = f3 });
+        facetCanvas.Children.Add(new System.Windows.Shapes.Polygon { Points = new PointCollection { new(520, 0), new(980, 0), new(760, 520), new(220, 420) }, Fill = f2 });
+        facetCanvas.Children.Add(new System.Windows.Shapes.Polygon { Points = new PointCollection { new(220, 420), new(760, 520), new(980, 820), new(0, 820) }, Fill = f1 });
+        rightCanvas.Children.Add(facetCanvas);
 
-        Grid.SetColumn(rightHost, 1);
-        grid.Children.Add(rightHost);
-        return grid;
+        // Classic SAP Parallelogram Blue Badge
+        var badgeHost = new StackPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 32, 28)
+        };
+        var sapPoly = new Grid { Width = 148, Height = 56, HorizontalAlignment = HorizontalAlignment.Right };
+        sapPoly.Children.Add(new System.Windows.Shapes.Polygon
+        {
+            Points = new PointCollection { new(0, 0), new(148, 0), new(102, 56), new(0, 56) },
+            Fill = theme.PrimaryButtonBrush
+        });
+        sapPoly.Children.Add(new TextBlock
+        {
+            Text = "SAP",
+            FontFamily = SapTheme.UiFont,
+            FontSize = 30,
+            FontWeight = FontWeights.ExtraBold,
+            Foreground = Brushes.White,
+            Margin = new Thickness(18, 6, 0, 0)
+        });
+        badgeHost.Children.Add(sapPoly);
+        badgeHost.Children.Add(new TextBlock
+        {
+            Text = $"SAP Logon 800  •  S4H (800)  •  SQLite {app.Db.SqliteVersion}",
+            FontFamily = SapTheme.MonoFont,
+            FontSize = 11,
+            Foreground = theme.Muted,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 6, 0, 0)
+        });
+        rightCanvas.Children.Add(badgeHost);
+
+        Grid.SetColumn(rightCanvas, 1);
+        grid.Children.Add(rightCanvas);
+        outer.Children.Add(grid);
+        return outer;
     }
 }
