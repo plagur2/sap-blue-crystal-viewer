@@ -2,10 +2,10 @@ name: Build Native Windows WPF App (SapLogon800.exe)
 
 on:
   push:
-    branches: [ main ]
-    paths: [ 'windows-native/**', '.github/workflows/build-windows-native.yml' ]
+    branches: [main]
+    paths: ["windows-native/**", ".github/workflows/build-windows-native.yml"]
   pull_request:
-    paths: [ 'windows-native/**', '.github/workflows/build-windows-native.yml' ]
+    paths: ["windows-native/**", ".github/workflows/build-windows-native.yml"]
   workflow_dispatch:
 
 jobs:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: "8.0.x"
       - name: Run Core & ABAP VM unit tests
         run: dotnet test windows-native/SapLogon800.Tests/SapLogon800.Tests.csproj -c Release
       - name: Publish single-file SapLogon800.exe (win-x64)

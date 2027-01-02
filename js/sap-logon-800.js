@@ -3,25 +3,52 @@
  * Connects the SAP GUI 800 workbench to the non-JavaScript local native engine
  * (http://127.0.0.1:8000) for real SQLite 3 SQL, local filesystem abapGit I/O, and native ABAP execution.
  */
-import { esc } from './editor.js';
+import { esc } from "./editor.js";
 
 export const DEFAULT_SYSTEMS = [
-  { id: 'DEV', name: 'DEV — Local Native S/4HANA Engine (Rust / SQLite 3)', endpoint: 'http://127.0.0.1:8000', client: '100', user: 'DEVELOPER', mode: 'native' },
-  { id: 'QAS', name: 'QAS — Local Quality Sandbox (SQLite 3)', endpoint: 'http://127.0.0.1:8001', client: '200', user: 'TESTER', mode: 'native' },
-  { id: 'WEB', name: 'WEB — Browser In-Memory Fallback (Zero-Install)', endpoint: '', client: '100', user: 'DEVELOPER', mode: 'browser' },
+  {
+    id: "DEV",
+    name: "DEV — Local Native S/4HANA Engine (Rust / SQLite 3)",
+    endpoint: "http://127.0.0.1:8000",
+    client: "100",
+    user: "DEVELOPER",
+    mode: "native",
+  },
+  {
+    id: "QAS",
+    name: "QAS — Local Quality Sandbox (SQLite 3)",
+    endpoint: "http://127.0.0.1:8001",
+    client: "200",
+    user: "TESTER",
+    mode: "native",
+  },
+  {
+    id: "WEB",
+    name: "WEB — Browser In-Memory Fallback (Zero-Install)",
+    endpoint: "",
+    client: "100",
+    user: "DEVELOPER",
+    mode: "browser",
+  },
 ];
 
 export class NativeEngineClient {
-  constructor(endpoint = 'http://127.0.0.1:8000') {
-    this.endpoint = endpoint.replace(/\/+$/, '');
+  constructor(endpoint = "http://127.0.0.1:8000") {
+    this.endpoint = endpoint.replace(/\/+$/, "");
     this.connected = false;
     this.info = null;
   }
 
   async checkHealth() {
-    if (!this.endpoint) { this.connected = false; this.info = null; return null; }
+    if (!this.endpoint) {
+      this.connected = false;
+      this.info = null;
+      return null;
+    }
     try {
-      const r = await fetch(`${this.endpoint}/api/health`, { cache: 'no-store' });
+      const r = await fetch(`${this.endpoint}/api/health`, {
+        cache: "no-store",
+      });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       this.info = await r.json();
       this.connected = Boolean(this.info?.ok);
@@ -34,38 +61,43 @@ export class NativeEngineClient {
   }
 
   async loadRepoFiles() {
-    const r = await fetch(`${this.endpoint}/api/repo/files`, { cache: 'no-store' });
-    if (!r.ok) throw new Error(`Local engine /api/repo/files failed (HTTP ${r.status})`);
+    const r = await fetch(`${this.endpoint}/api/repo/files`, {
+      cache: "no-store",
+    });
+    if (!r.ok)
+      throw new Error(`Local engine /api/repo/files failed (HTTP ${r.status})`);
     const d = await r.json();
     return d.files || {};
   }
 
   async saveRepoFile(path, content) {
     const r = await fetch(`${this.endpoint}/api/repo/save`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path, content }),
     });
     const d = await r.json();
-    if (!r.ok || !d.ok) throw new Error(d.error || `Save failed (HTTP ${r.status})`);
+    if (!r.ok || !d.ok)
+      throw new Error(d.error || `Save failed (HTTP ${r.status})`);
     return d;
   }
 
   async executeSql(sql) {
     const r = await fetch(`${this.endpoint}/api/sql`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sql }),
     });
     const d = await r.json();
-    if (!r.ok || d.ok === false) throw new Error(d.error || `SQL error (HTTP ${r.status})`);
+    if (!r.ok || d.ok === false)
+      throw new Error(d.error || `SQL error (HTTP ${r.status})`);
     return d;
   }
 
   async executeAbap(code, inputs = {}) {
     const r = await fetch(`${this.endpoint}/api/abap/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code, inputs }),
     });
     return await r.json();
@@ -76,7 +108,7 @@ export function renderSapLogon800({ logonState, nativeClient }) {
   const systems = logonState.systems || DEFAULT_SYSTEMS;
   const selectedId = logonState.selectedId || systems[0].id;
   const statusBadge = nativeClient?.connected
-    ? `<span class="badge badge-active">&#9679; Native Engine Connected (${esc(nativeClient.info?.engine || 'rust-sqlite')} · SQLite ${esc(nativeClient.info?.sqliteVersion || '3')})</span>`
+    ? `<span class="badge badge-active">&#9679; Native Engine Connected (${esc(nativeClient.info?.engine || "rust-sqlite")} · SQLite ${esc(nativeClient.info?.sqliteVersion || "3")})</span>`
     : `<span class="badge" style="color:var(--warning)">&#9679; Native Engine Offline — start local binary or use Browser mode</span>`;
 
   return `<div class="stack">
@@ -96,10 +128,10 @@ export function renderSapLogon800({ logonState, nativeClient }) {
         <div class="row">
           <span class="muted">SAP GUI 800 Theme:</span>
           <select id="sap-theme-select" class="sap-input">
-            <option value="quartz" ${logonState.theme === 'quartz' ? 'selected' : ''}>SAP Quartz Light (GUI 800 Default)</option>
-            <option value="quartz-dark" ${logonState.theme === 'quartz-dark' ? 'selected' : ''}>SAP Quartz Dark</option>
-            <option value="belize" ${logonState.theme === 'belize' ? 'selected' : ''}>SAP Belize</option>
-            <option value="blue-crystal" ${logonState.theme === 'blue-crystal' ? 'selected' : ''}>SAP Blue Crystal</option>
+            <option value="quartz" ${logonState.theme === "quartz" ? "selected" : ""}>SAP Quartz Light (GUI 800 Default)</option>
+            <option value="quartz-dark" ${logonState.theme === "quartz-dark" ? "selected" : ""}>SAP Quartz Dark</option>
+            <option value="belize" ${logonState.theme === "belize" ? "selected" : ""}>SAP Belize</option>
+            <option value="blue-crystal" ${logonState.theme === "blue-crystal" ? "selected" : ""}>SAP Blue Crystal</option>
           </select>
         </div>
       </div>
@@ -107,14 +139,20 @@ export function renderSapLogon800({ logonState, nativeClient }) {
 
     <div class="sap-panel sap-panel-pad">
       <table class="alv"><thead><tr><th style="width:70px">SID</th><th>Description</th><th>Local Endpoint</th><th style="width:70px">Client</th><th>Default User</th><th>Runtime Engine</th></tr></thead><tbody>
-        ${systems.map(sys => `<tr class="clickable ${sys.id === selectedId ? 'row-highlight' : ''}" data-logon-row="${esc(sys.id)}">
+        ${systems
+          .map(
+            (
+              sys,
+            ) => `<tr class="clickable ${sys.id === selectedId ? "row-highlight" : ""}" data-logon-row="${esc(sys.id)}">
           <td class="mono"><strong>${esc(sys.id)}</strong></td>
           <td>${esc(sys.name)}</td>
-          <td class="mono muted">${esc(sys.endpoint || '(in-browser)')}</td>
+          <td class="mono muted">${esc(sys.endpoint || "(in-browser)")}</td>
           <td class="mono text-center">${esc(sys.client)}</td>
           <td class="mono">${esc(sys.user)}</td>
-          <td><span class="badge">${sys.mode === 'native' ? 'Native Rust / SQLite 3 (Non-JS)' : 'Browser Fallback'}</span></td>
-        </tr>`).join('')}
+          <td><span class="badge">${sys.mode === "native" ? "Native Rust / SQLite 3 (Non-JS)" : "Browser Fallback"}</span></td>
+        </tr>`,
+          )
+          .join("")}
       </tbody></table>
     </div>
 

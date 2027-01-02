@@ -85,27 +85,30 @@ fn main() {
                 let files = collect_abap_files(&repo_dir);
                 cors_json(200, &json!({ "ok": true, "files": files }))
             }
-            (&Method::Post, "/api/repo/save") => {
-                match serde_json::from_str::<Value>(&body) {
-                    Ok(v) => {
-                        let rel = v.get("path").and_then(|p| p.as_str()).unwrap_or("");
-                        let content = v.get("content").and_then(|c| c.as_str()).unwrap_or("");
-                        if rel.is_empty() || rel.contains("..") {
-                            cors_json(400, &json!({ "ok": false, "error": "Invalid relative path" }))
-                        } else {
-                            let full = repo_dir.join(rel);
-                            if let Some(p) = full.parent() {
-                                let _ = fs::create_dir_all(p);
-                            }
-                            match fs::write(&full, content) {
-                                Ok(_) => cors_json(200, &json!({ "ok": true, "path": rel })),
-                                Err(e) => cors_json(500, &json!({ "ok": false, "error": e.to_string() })),
+            (&Method::Post, "/api/repo/save") => match serde_json::from_str::<Value>(&body) {
+                Ok(v) => {
+                    let rel = v.get("path").and_then(|p| p.as_str()).unwrap_or("");
+                    let content = v.get("content").and_then(|c| c.as_str()).unwrap_or("");
+                    if rel.is_empty() || rel.contains("..") {
+                        cors_json(
+                            400,
+                            &json!({ "ok": false, "error": "Invalid relative path" }),
+                        )
+                    } else {
+                        let full = repo_dir.join(rel);
+                        if let Some(p) = full.parent() {
+                            let _ = fs::create_dir_all(p);
+                        }
+                        match fs::write(&full, content) {
+                            Ok(_) => cors_json(200, &json!({ "ok": true, "path": rel })),
+                            Err(e) => {
+                                cors_json(500, &json!({ "ok": false, "error": e.to_string() }))
                             }
                         }
                     }
-                    Err(e) => cors_json(400, &json!({ "ok": false, "error": e.to_string() })),
                 }
-            }
+                Err(e) => cors_json(400, &json!({ "ok": false, "error": e.to_string() })),
+            },
             (&Method::Post, "/api/seed") => match serde_json::from_str::<Value>(&body) {
                 Ok(v) => match db.load_seed(&v) {
                     Ok(n) => cors_json(200, &json!({ "ok": true, "tablesLoaded": n })),
@@ -126,7 +129,11 @@ fn main() {
             (&Method::Post, "/api/abap/execute") => match serde_json::from_str::<Value>(&body) {
                 Ok(v) => {
                     let code = v.get("code").and_then(|s| s.as_str()).unwrap_or("");
-                    let inputs = v.get("inputs").and_then(|m| m.as_object()).cloned().unwrap_or_else(Map::new);
+                    let inputs = v
+                        .get("inputs")
+                        .and_then(|m| m.as_object())
+                        .cloned()
+                        .unwrap_or_else(Map::new);
                     let res = execute_abap_source(code, &inputs, &db);
                     cors_json(200, &res)
                 }
@@ -149,7 +156,10 @@ fn collect_abap_files(root: &Path) -> Map<String, Value> {
             Ok(r) => r.to_string_lossy().replace('\\', "/"),
             Err(_) => continue,
         };
-        if rel.starts_with(".git/") || rel.starts_with("target/") || rel.starts_with("node_modules/") {
+        if rel.starts_with(".git/")
+            || rel.starts_with("target/")
+            || rel.starts_with("node_modules/")
+        {
             continue;
         }
         if rel.ends_with(".abap")
@@ -174,6 +184,8 @@ fn cors_json(status: u16, val: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
         .with_status_code(status)
         .with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
         .with_header(Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap())
-        .with_header(Header::from_bytes("Access-Control-Allow-Methods", "GET, POST, OPTIONS").unwrap())
+        .with_header(
+            Header::from_bytes("Access-Control-Allow-Methods", "GET, POST, OPTIONS").unwrap(),
+        )
         .with_header(Header::from_bytes("Access-Control-Allow-Headers", "Content-Type").unwrap())
 }

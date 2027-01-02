@@ -1,384 +1,900 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en" class="theme-quartz">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SAP GUI 8.00 — ABAP Workbench (SE24 / SE80 / SE11 / SE16N)</title>
-  <link rel="stylesheet" href="css/blue-crystal.css" />
-</head>
-<body>
-<div class="app-root">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SAP GUI 8.00 — ABAP Workbench (SE24 / SE80 / SE11 / SE16N)</title>
+    <link rel="stylesheet" href="css/blue-crystal.css" />
+  </head>
+  <body>
+    <div class="app-root">
+      <!-- 1. SAP GUI 8.00 Multi-Tab Window Strip + GitHub Repo Switcher -->
+      <div class="sap800-tabstrip">
+        <div id="session-bar" class="sap800-tabs"></div>
+        <div class="row" style="gap: 6px; flex-wrap: nowrap">
+          <select
+            id="github-repo-dropdown"
+            class="sap800-repo-select mono"
+            title="Switch GitHub Repository (all plagur2 repos)"
+          >
+            <option value="plagur2/abap-ado-transport-sync@main">
+              plagur2/abap-ado-transport-sync (CTS Default)
+            </option>
+          </select>
+          <span id="repo-badge" class="sap800-conn-pill mono"
+            >Connecting...</span
+          >
+          <button
+            id="btn-sync-gh"
+            class="sap800-topbtn"
+            title="Reload live files"
+          >
+            &#8635;
+          </button>
+          <button
+            id="btn-connect-modal"
+            class="sap800-topbtn"
+            title="Connect another GitHub repo or enter token"
+          >
+            Repo...
+          </button>
+          <button
+            id="btn-sap-logon"
+            class="sap800-topbtn"
+            title="SAP Logon 800 Launchpad &amp; Local Engine"
+          >
+            Logon 800
+          </button>
+          <button
+            id="btn-theme"
+            class="sap800-topbtn"
+            title="Cycle SAP GUI 800 Theme (Quartz Light / Quartz Dark / Belize / Blue Crystal)"
+          >
+            Theme
+          </button>
+        </div>
+      </div>
 
-  <!-- 1. SAP GUI 8.00 Multi-Tab Window Strip + GitHub Repo Switcher -->
-  <div class="sap800-tabstrip">
-    <div id="session-bar" class="sap800-tabs"></div>
-    <div class="row" style="gap:6px;flex-wrap:nowrap">
-      <select id="github-repo-dropdown" class="sap800-repo-select mono" title="Switch GitHub Repository (all plagur2 repos)">
-        <option value="plagur2/abap-ado-transport-sync@main">plagur2/abap-ado-transport-sync (CTS Default)</option>
-      </select>
-      <span id="repo-badge" class="sap800-conn-pill mono">Connecting...</span>
-      <button id="btn-sync-gh" class="sap800-topbtn" title="Reload live files">&#8635;</button>
-      <button id="btn-connect-modal" class="sap800-topbtn" title="Connect another GitHub repo or enter token">Repo...</button>
-      <button id="btn-sap-logon" class="sap800-topbtn" title="SAP Logon 800 Launchpad &amp; Local Engine">Logon 800</button>
-      <button id="btn-theme" class="sap800-topbtn" title="Cycle SAP GUI 800 Theme (Quartz Light / Quartz Dark / Belize / Blue Crystal)">Theme</button>
-    </div>
-  </div>
-
-  <!-- 2. SAP GUI 8.00 Classic Menu Bar -->
-  <nav class="sap800-menubar" aria-label="SAP Menu Bar">
-    <div class="sap800-menu">
-      <button class="sap800-menu-trigger">Program</button>
-      <div class="sap800-dropdown">
-        <button data-menu-act="new-obj">Create SE80 Object... <span class="shortcut">+New</span></button>
-        <button data-menu-act="save-inactive">Save Inactive <span class="shortcut">Ctrl+S</span></button>
-        <button data-menu-act="activate">Activate <span class="shortcut">Ctrl+F3</span></button>
-        <button data-menu-act="syntax">Syntax Check <span class="shortcut">Ctrl+F2</span></button>
-        <hr />
-        <button data-menu-act="run-f8">Execute / Test <span class="shortcut">F8</span></button>
-        <button data-menu-act="debug-arm">Switch Debugging On (/h) <span class="shortcut">/h</span></button>
-        <button data-menu-act="run-aunit">Execute ABAP Unit Tests <span class="shortcut">Ctrl+Shift+F10</span></button>
-        <hr />
-        <button data-exec-cmd="/n">Exit to Easy Access <span class="shortcut">/n</span></button>
-      </div>
-    </div>
-    <div class="sap800-menu">
-      <button class="sap800-menu-trigger">Edit</button>
-      <div class="sap800-dropdown">
-        <button data-menu-act="toggle-edit">Display &harr; Change <span class="shortcut">Ctrl+F1</span></button>
-        <button data-menu-act="pretty-print">Pretty Printer <span class="shortcut">Shift+F1</span></button>
-        <button data-menu-act="global-find">Repository Code Scanner <span class="shortcut">Ctrl+Shift+F</span></button>
-        <button data-menu-act="where-used">Where-Used List <span class="shortcut">Ctrl+Shift+F3</span></button>
-      </div>
-    </div>
-    <div class="sap800-menu">
-      <button class="sap800-menu-trigger">Goto</button>
-      <div class="sap800-dropdown">
-        <button data-exec-cmd="/nSE24">Class Builder <span class="shortcut">SE24</span></button>
-        <button data-exec-cmd="/nSE38">ABAP Editor / Reports <span class="shortcut">SE38</span></button>
-        <button data-exec-cmd="/nSE37">Function Builder <span class="shortcut">SE37</span></button>
-        <button data-exec-cmd="/nSE11">ABAP Dictionary <span class="shortcut">SE11</span></button>
-        <button data-exec-cmd="/nSE16N">Data Browser &amp; HANA SQL <span class="shortcut">SE16N</span></button>
-        <button data-exec-cmd="/nSE91">Message Maintenance <span class="shortcut">SE91</span></button>
-        <button data-exec-cmd="/nSE18">BAdI Builder <span class="shortcut">SE18</span></button>
-        <hr />
-        <button data-exec-cmd="/nSE09">Transport Organizer <span class="shortcut">SE09</span></button>
-        <button data-exec-cmd="/nSTMS">Transport Management <span class="shortcut">STMS</span></button>
-        <button data-exec-cmd="/nSEGW">Gateway Service Builder <span class="shortcut">SEGW</span></button>
-        <button data-exec-cmd="/n/IWFND/GW_CLIENT">SAP Gateway Client <span class="shortcut">GW_CLIENT</span></button>
-        <button data-exec-cmd="/nFIORI">Fiori Elements Preview <span class="shortcut">FIORI</span></button>
-      </div>
-    </div>
-    <div class="sap800-menu">
-      <button class="sap800-menu-trigger">Utilities</button>
-      <div class="sap800-dropdown">
-        <button data-exec-cmd="/nATC">ABAP Test Cockpit (ATC) <span class="shortcut">ATC</span></button>
-        <button data-exec-cmd="/nCALLGRAPH">Call &amp; Dependency Graph <span class="shortcut">CALLGRAPH</span></button>
-        <button data-exec-cmd="/nDIFF">Branch / PR Diff <span class="shortcut">DIFF</span></button>
-        <hr />
-        <button data-exec-cmd="/nST05">SQL Performance Trace <span class="shortcut">ST05</span></button>
-        <button data-exec-cmd="/nSAT">ABAP Runtime Analysis <span class="shortcut">SAT</span></button>
-        <button data-exec-cmd="/nST22">ABAP Short Dumps <span class="shortcut">ST22</span></button>
-        <button data-exec-cmd="/nSLG1">Application Log <span class="shortcut">SLG1</span></button>
-      </div>
-    </div>
-    <div class="sap800-menu">
-      <button class="sap800-menu-trigger">System</button>
-      <div class="sap800-dropdown">
-        <button data-exec-cmd="/o">Create Session <span class="shortcut">/o</span></button>
-        <button data-exec-cmd="/i">End Session <span class="shortcut">/i</span></button>
-        <button data-exec-cmd="/nLOGON">SAP Logon 800 Launchpad <span class="shortcut">LOGON</span></button>
-        <hr />
-        <button data-exec-cmd="/nSU01">User Context / Roles <span class="shortcut">SU01/PFCG</span></button>
-        <button data-exec-cmd="/nSU53">Authorization Check Log <span class="shortcut">SU53</span></button>
-        <button data-exec-cmd="/nSM12">Lock Entries <span class="shortcut">SM12</span></button>
-        <button data-exec-cmd="/nSM30">Table Maintenance <span class="shortcut">SM30</span></button>
-        <button data-exec-cmd="/nSM37">Background Jobs <span class="shortcut">SM37</span></button>
-        <button data-exec-cmd="/nSP01">Spool Requests <span class="shortcut">SP01</span></button>
-        <button data-exec-cmd="/nSM59">RFC Destinations <span class="shortcut">SM59</span></button>
-      </div>
-    </div>
-    <div class="sap800-menu">
-      <button class="sap800-menu-trigger">Help</button>
-      <div class="sap800-dropdown">
-        <button data-menu-act="about">SAP GUI 8.00 Shortcuts &amp; Info <span class="shortcut">F1</span></button>
-      </div>
-    </div>
-  </nav>
-
-  <!-- 3. SAP GUI 8.00 Standard Function Bar (OK-Code + Classic Icons) -->
-  <header class="sap-shell sap800-stdbar">
-    <div class="row" style="gap:4px">
-      <form id="tcode-form" class="sap800-okcode" autocomplete="off">
-        <button type="submit" class="tcode-exec" title="Enter (Execute T-Code)">&#10003;</button>
-        <input id="tcode-input" type="text" list="tcode-datalist" class="sap-input mono sap800-ok-input"
-          placeholder="/nSE24" aria-label="SAP Transaction Code (OK-Code)" />
-        <datalist id="tcode-datalist">
-          <option value="/nSE24"></option><option value="/nSE38"></option><option value="/nSE37"></option>
-          <option value="/nSE11"></option><option value="/nSE16N"></option><option value="/nSE09"></option>
-          <option value="/nSTMS"></option><option value="/nSEGW"></option><option value="/n/IWFND/GW_CLIENT"></option>
-          <option value="/nSE91"></option><option value="/nSE18"></option><option value="/nST22"></option>
-          <option value="/nSLG1"></option><option value="/nSM59"></option><option value="/nSM12"></option>
-          <option value="/nSU53"></option><option value="/nPFCG"></option><option value="/nST05"></option>
-          <option value="/nSAT"></option><option value="/nSM30"></option><option value="/nSM37"></option>
-          <option value="/nSP01"></option><option value="/nFIORI"></option><option value="/nATC"></option>
-          <option value="/nCALLGRAPH"></option><option value="/nLOGON"></option><option value="/h"></option>
-        </datalist>
-      </form>
-      <span class="sap800-sep"></span>
-      <button id="btn-back" class="sap800-iconbtn sap800-green" disabled title="Back (F3)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 8H4M7.5 4.5L4 8l3.5 3.5"/></svg></button>
-      <button id="btn-exit-home" class="sap800-iconbtn sap800-amber" title="Exit to SAP Easy Access (Shift+F3 / /n)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 12V4M4.5 7.5L8 4l3.5 3.5"/></svg></button>
-      <button id="btn-cancel-sess" class="sap800-iconbtn sap800-red" title="Cancel / End Session (/i)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>
-      <span class="sap800-sep"></span>
-      <button id="btn-edit-mode" class="sap-btn" title="Display &harr; Change (Ctrl+F1)"><svg class="sap-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10.8 2.8l2.4 2.4-7.6 7.6H3.2v-2.4z"/></svg> Display / Change</button>
-      <button id="btn-run-f8" class="sap-btn" title="Direct Processing / Execute (F8)"><svg class="sap-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="#107e3e" stroke-width="1.4"><circle cx="8" cy="8" r="5.6"/><polygon points="6.8,5.4 11,8 6.8,10.6" fill="#107e3e" stroke="none"/></svg> Execute (F8)</button>
-      <button id="btn-run-aunit" class="sap-btn" title="Run ABAP Unit Tests (Ctrl+Shift+F10)"><svg class="sap-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><polyline points="5 8 7.2 10.2 11 6"/></svg> Unit Tests</button>
-      <button id="btn-where-used" class="sap-btn" title="Where-Used List (Ctrl+Shift+F3)"><svg class="sap-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="6.8" cy="6.8" r="4"/><path d="M10 10l3.2 3.2"/></svg> Where-Used</button>
-      <button id="btn-global-find" class="sap-btn" title="Repository Search (Ctrl+Shift+F)">Find</button>
-      <button id="btn-hierarchy" class="sap-btn" title="Type Hierarchy">Hierarchy</button>
-      <button id="btn-se16n" class="sap-btn" title="General Table Display (SE16N)"><svg class="sap-svg" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1"/><path d="M2.2 6h11.6M6.5 6v7.2"/></svg> SE16N</button>
-      <button id="btn-push-gh" class="sap-btn hidden" title="Review diff and sync modified files to GitHub">Sync to GitHub (0)</button>
-    </div>
-  </header>
-
-  <!-- 4. SAP GUI 8.00 Screen Title Bar & Quick Jump -->
-  <div class="sap800-titlebar">
-    <div class="row" style="gap:10px">
-      <strong id="sap-screen-title" class="sap800-title-text">SAP Easy Access</strong>
-      <div id="breadcrumbs" class="row muted" style="font-size:11.5px"></div>
-    </div>
-    <div class="row">
-      <select id="quick-jump" class="sap-input mono" title="Quick jump to any repository object"></select>
-    </div>
-  </div>
-
-  <!-- Main Workspace -->
-  <div class="workspace">
-    <!-- SE80-Style Object Navigator Sidebar -->
-    <aside class="sidebar">
-      <div class="se80-nav-head">Repository Browser (SE80)</div>
-      <select id="se80-scope-select" class="sap-input" style="width:100%;font-size:12px">
-        <option value="ALL">All Repository Objects</option>
-        <option value="CLAS">Classes / Interfaces</option>
-        <option value="PROG">Programs (SE38)</option>
-        <option value="DDIC">Dictionary Objects (SE11)</option>
-      </select>
-      <div class="row" style="gap:4px">
-        <input id="sidebar-filter" type="text" class="sap-input" style="flex:1" placeholder="Object name..." />
-        <button id="btn-create-obj" class="sap-btn" style="padding:3px 7px" title="Create new SE80 object">+ New</button>
-      </div>
-      <div id="sidebar-tree" class="stack" style="gap:4px"></div>
-    </aside>
-
-    <!-- Right Main Screen + Bottom Where-Used / Search Dock -->
-    <div class="main-col">
-      <main id="main-pane" class="main-pane"></main>
-      <section id="bottom-dock" class="bottom-dock hidden">
-        <div class="bottom-dock-head">
-          <span id="dock-title">Where-Used List</span>
-          <div class="row">
-            <span id="dock-count" class="muted mono" style="font-weight:400"></span>
-            <button id="btn-close-dock" class="sap-btn" style="padding:1px 7px">&times; Close</button>
+      <!-- 2. SAP GUI 8.00 Classic Menu Bar -->
+      <nav class="sap800-menubar" aria-label="SAP Menu Bar">
+        <div class="sap800-menu">
+          <button class="sap800-menu-trigger">Program</button>
+          <div class="sap800-dropdown">
+            <button data-menu-act="new-obj">
+              Create SE80 Object... <span class="shortcut">+New</span>
+            </button>
+            <button data-menu-act="save-inactive">
+              Save Inactive <span class="shortcut">Ctrl+S</span>
+            </button>
+            <button data-menu-act="activate">
+              Activate <span class="shortcut">Ctrl+F3</span>
+            </button>
+            <button data-menu-act="syntax">
+              Syntax Check <span class="shortcut">Ctrl+F2</span>
+            </button>
+            <hr />
+            <button data-menu-act="run-f8">
+              Execute / Test <span class="shortcut">F8</span>
+            </button>
+            <button data-menu-act="debug-arm">
+              Switch Debugging On (/h) <span class="shortcut">/h</span>
+            </button>
+            <button data-menu-act="run-aunit">
+              Execute ABAP Unit Tests
+              <span class="shortcut">Ctrl+Shift+F10</span>
+            </button>
+            <hr />
+            <button data-exec-cmd="/n">
+              Exit to Easy Access <span class="shortcut">/n</span>
+            </button>
           </div>
         </div>
-        <div id="dock-body" class="bottom-dock-body"></div>
-      </section>
-    </div>
-  </div>
-
-  <!-- Authentic SAP GUI Bottom Status Bar -->
-  <footer id="status-bar" class="sap-status status-info">
-    <div id="status-msg">Initializing SAP Blue Crystal Viewer...</div>
-    <div id="status-meta" class="row mono" style="gap:14px"></div>
-  </footer>
-</div>
-
-<!-- Connect GitHub Repository Modal -->
-<div id="connect-modal" class="modal-backdrop hidden">
-  <div class="modal-box">
-    <div class="modal-head">
-      <span>Connect Compatible ABAP GitHub Repository</span>
-      <button id="btn-close-modal" class="sap-btn" style="padding:1px 7px">&times;</button>
-    </div>
-    <form id="connect-form" class="modal-body">
-      <div class="muted">
-        Connect to any GitHub repository using abapGit / VS Code ADT structure
-        (<code>src/</code> with <code>*.clas.abap</code>, <code>*.intf.abap</code>, <code>*.prog.abap</code>,
-        <code>*.doma.xml</code>, <code>*.dtel.xml</code>, <code>*.tabl.xml</code>, <code>*.ttyp.xml</code>, <code>*.asdbtab</code>, <code>*.asstruc</code>).
-      </div>
-      <label class="stack" style="gap:3px">
-        <strong>Repository (owner/repo)</strong>
-        <input id="inp-repo" type="text" class="sap-input mono" required placeholder="plagur2/abap-ado-transport-sync" />
-      </label>
-      <label class="stack" style="gap:3px">
-        <strong>Branch / Tag</strong>
-        <input id="inp-branch" type="text" class="sap-input mono" required placeholder="main" />
-      </label>
-      <label class="stack" style="gap:3px">
-        <strong>GitHub Token (optional — only needed for private repos or higher rate limits; kept in sessionStorage only)</strong>
-        <input id="inp-token" type="password" class="sap-input mono" placeholder="ghp_... (leave blank for public repos)" />
-      </label>
-      <div id="recent-repos-wrap" class="stack" style="gap:4px"></div>
-      <div class="row-between" style="padding-top:6px;border-top:1px solid var(--border)">
-        <div class="row">
-          <button type="button" id="btn-load-template" class="sap-btn" title="Bootstrap a fresh ABAP starter project in-browser (syncable to GitHub)">&#10024; Load Starter Template</button>
-          <a href="https://github.com/plagur2/abap-viewer-starter-template" target="_blank" rel="noopener" class="link-btn" style="font-size:11px">GitHub Template Repo</a>
-        </div>
-        <div class="row">
-          <button type="button" id="btn-cancel-modal" class="sap-btn">Cancel</button>
-          <button type="submit" class="sap-btn-primary">Connect &amp; Load Live</button>
-        </div>
-      </div>
-    </form>
-  </div>
-</div>
-
-<!-- Global Repo Search Modal (CODE_SCANNER) -->
-<div id="search-modal" class="modal-backdrop hidden">
-  <div class="modal-box" style="max-width:660px">
-    <div class="modal-head">
-      <span>Repository Code Scanner (Ctrl+Shift+F)</span>
-      <button id="btn-close-search" class="sap-btn" style="padding:1px 7px">&times;</button>
-    </div>
-    <div class="modal-body">
-      <form id="global-search-form" class="row">
-        <input id="inp-global-search" type="text" class="sap-input mono" style="flex:1" placeholder="Search ABAP code, methods, DDIC fields, regex..." />
-        <label class="row" style="font-size:11px"><input id="chk-search-case" type="checkbox" /> Match case</label>
-        <button type="submit" class="sap-btn-primary">Scan</button>
-      </form>
-      <div id="global-search-results" style="max-height:55vh;overflow:auto"></div>
-    </div>
-  </div>
-</div>
-
-<!-- Sync Changes to GitHub Modal -->
-<div id="sync-modal" class="modal-backdrop hidden">
-  <div class="modal-box" style="max-width:720px">
-    <div class="modal-head">
-      <span>Sync Local ABAP Changes to GitHub</span>
-      <button id="btn-close-sync" class="sap-btn" style="padding:1px 7px">&times;</button>
-    </div>
-    <form id="sync-form" class="modal-body">
-      <div id="sync-files-summary" class="stack" style="max-height:36vh;overflow:auto"></div>
-      <label class="stack" style="gap:3px">
-        <strong>Commit Message</strong>
-        <input id="inp-sync-msg" type="text" class="sap-input mono" required value="feat: update ABAP code from SAP Blue Crystal Workbench" />
-      </label>
-      <div class="grid-2">
-        <label class="stack" style="gap:3px">
-          <strong>Target Branch (leave blank to commit to current branch)</strong>
-          <input id="inp-sync-branch" type="text" class="sap-input mono" placeholder="e.g. feat/my-abap-edit" />
-        </label>
-        <label class="row" style="align-self:end;padding-bottom:6px">
-          <input id="chk-sync-pr" type="checkbox" checked />
-          <strong>Open Pull Request (when creating a new branch)</strong>
-        </label>
-      </div>
-      <div class="row-between" style="padding-top:6px;border-top:1px solid var(--border)">
-        <button type="button" id="btn-discard-all" class="sap-btn" style="color:var(--error)">Discard All Local Drafts</button>
-        <div class="row">
-          <button type="button" id="btn-cancel-sync" class="sap-btn">Cancel</button>
-          <button type="submit" class="sap-btn-primary">&#8679; Push to GitHub</button>
-        </div>
-      </div>
-    </form>
-  </div>
-</div>
-
-<!-- Create New SE80 Object Modal -->
-<div id="create-obj-modal" class="modal-backdrop hidden">
-  <div class="modal-box">
-    <div class="modal-head">
-      <span>Create New SE80 Repository Object</span>
-      <button id="btn-close-create-obj" class="sap-btn" style="padding:1px 7px">&times;</button>
-    </div>
-    <form id="create-obj-form" class="modal-body">
-      <label class="stack" style="gap:3px">
-        <strong>Object Type</strong>
-        <select id="inp-new-kind" class="sap-input mono">
-          <option value="CLAS">SE24 — Global Class (CLAS)</option>
-          <option value="INTF">SE24 — Interface (INTF)</option>
-          <option value="CX">SE24 — Exception Class (ZCX_*)</option>
-          <option value="TEST">SE24 — ABAP Unit Test Class (FOR TESTING)</option>
-          <option value="PROG">SE38 — Executable Program / Report (PROG)</option>
-          <option value="FUNC">SE37 — Function Module &amp; Group (FUNC)</option>
-          <option value="TABL">SE11 — Transparent Table (TABL → Auto HANA)</option>
-          <option value="STRU">SE11 — Structure (STRU)</option>
-          <option value="TTYP">SE11 — Table Type (TTYP)</option>
-          <option value="DOMA">SE11 — Domain (DOMA)</option>
-          <option value="DTEL">SE11 — Data Element (DTEL)</option>
-          <option value="DDLS">SE11 — CDS View (DDLS)</option>
-          <option value="MSAG">SE91 — Message Class (MSAG)</option>
-        </select>
-      </label>
-      <div class="grid-2">
-        <label class="stack" style="gap:3px">
-          <strong>Object Name</strong>
-          <input id="inp-new-name" type="text" class="sap-input mono" required placeholder="ZCL_MY_NEW_CLASS" />
-        </label>
-        <label class="stack" style="gap:3px">
-          <strong>Package / Folder</strong>
-          <input id="inp-new-pkg" type="text" class="sap-input mono" value="core" />
-        </label>
-      </div>
-      <label class="stack" style="gap:3px">
-        <strong>Description</strong>
-        <input id="inp-new-desc" type="text" class="sap-input" placeholder="Short description" />
-      </label>
-      <label class="stack" style="gap:3px">
-        <strong>Fields / Row Type / Base Table (optional — for TABL/STRU: <code>ID:CHAR10:KEY,NAME:CHAR40,AMT:INT4</code>)</strong>
-        <input id="inp-new-fields" type="text" class="sap-input mono" placeholder="ID:CHAR10:KEY,NAME:CHAR40,AMOUNT:INT4" />
-      </label>
-      <div class="row-between" style="padding-top:6px;border-top:1px solid var(--border)">
-        <span class="muted">Creates abapGit/ADT files ready for F8 &amp; GitHub Sync</span>
-        <div class="row">
-          <button type="button" id="btn-cancel-create-obj" class="sap-btn">Cancel</button>
-          <button type="submit" class="sap-btn-primary">Create Object</button>
-        </div>
-      </div>
-    </form>
-  </div>
-</div>
-
-<!-- Add Method to Class Modal -->
-<div id="add-method-modal" class="modal-backdrop hidden">
-  <div class="modal-box">
-    <div class="modal-head">
-      <span>Add Method to Class</span>
-      <button id="btn-close-add-method" class="sap-btn" style="padding:1px 7px">&times;</button>
-    </div>
-    <form id="add-method-form" class="modal-body">
-      <div class="grid-2">
-        <label class="stack" style="gap:3px">
-          <strong>Method Name</strong>
-          <input id="inp-meth-name" type="text" class="sap-input mono" required placeholder="calculate_total" />
-        </label>
-        <label class="stack" style="gap:3px">
-          <strong>Level &amp; Visibility</strong>
-          <div class="row">
-            <select id="inp-meth-level" class="sap-input"><option value="Instance">Instance</option><option value="Static">Static</option></select>
-            <select id="inp-meth-vis" class="sap-input"><option value="PUBLIC">PUBLIC</option><option value="PROTECTED">PROTECTED</option><option value="PRIVATE">PRIVATE</option></select>
+        <div class="sap800-menu">
+          <button class="sap800-menu-trigger">Edit</button>
+          <div class="sap800-dropdown">
+            <button data-menu-act="toggle-edit">
+              Display &harr; Change <span class="shortcut">Ctrl+F1</span>
+            </button>
+            <button data-menu-act="pretty-print">
+              Pretty Printer <span class="shortcut">Shift+F1</span>
+            </button>
+            <button data-menu-act="global-find">
+              Repository Code Scanner <span class="shortcut">Ctrl+Shift+F</span>
+            </button>
+            <button data-menu-act="where-used">
+              Where-Used List <span class="shortcut">Ctrl+Shift+F3</span>
+            </button>
           </div>
-        </label>
-      </div>
-      <label class="stack" style="gap:3px">
-        <strong>Parameters (comma-separated ABAP signature clauses)</strong>
-        <input id="inp-meth-params" type="text" class="sap-input mono" value="IMPORTING iv_input TYPE string, RETURNING VALUE(rv_result) TYPE string" />
-      </label>
-      <label class="stack" style="gap:3px">
-        <strong>Raising Exception (optional)</strong>
-        <input id="inp-meth-raising" type="text" class="sap-input mono" placeholder="zcx_ado_cts_error" />
-      </label>
-      <div class="row-between" style="padding-top:6px;border-top:1px solid var(--border)">
-        <span class="muted">Inserts declaration + METHOD/ENDMETHOD stub</span>
+        </div>
+        <div class="sap800-menu">
+          <button class="sap800-menu-trigger">Goto</button>
+          <div class="sap800-dropdown">
+            <button data-exec-cmd="/nSE24">
+              Class Builder <span class="shortcut">SE24</span>
+            </button>
+            <button data-exec-cmd="/nSE38">
+              ABAP Editor / Reports <span class="shortcut">SE38</span>
+            </button>
+            <button data-exec-cmd="/nSE37">
+              Function Builder <span class="shortcut">SE37</span>
+            </button>
+            <button data-exec-cmd="/nSE11">
+              ABAP Dictionary <span class="shortcut">SE11</span>
+            </button>
+            <button data-exec-cmd="/nSE16N">
+              Data Browser &amp; HANA SQL <span class="shortcut">SE16N</span>
+            </button>
+            <button data-exec-cmd="/nSE91">
+              Message Maintenance <span class="shortcut">SE91</span>
+            </button>
+            <button data-exec-cmd="/nSE18">
+              BAdI Builder <span class="shortcut">SE18</span>
+            </button>
+            <hr />
+            <button data-exec-cmd="/nSE09">
+              Transport Organizer <span class="shortcut">SE09</span>
+            </button>
+            <button data-exec-cmd="/nSTMS">
+              Transport Management <span class="shortcut">STMS</span>
+            </button>
+            <button data-exec-cmd="/nSEGW">
+              Gateway Service Builder <span class="shortcut">SEGW</span>
+            </button>
+            <button data-exec-cmd="/n/IWFND/GW_CLIENT">
+              SAP Gateway Client <span class="shortcut">GW_CLIENT</span>
+            </button>
+            <button data-exec-cmd="/nFIORI">
+              Fiori Elements Preview <span class="shortcut">FIORI</span>
+            </button>
+          </div>
+        </div>
+        <div class="sap800-menu">
+          <button class="sap800-menu-trigger">Utilities</button>
+          <div class="sap800-dropdown">
+            <button data-exec-cmd="/nATC">
+              ABAP Test Cockpit (ATC) <span class="shortcut">ATC</span>
+            </button>
+            <button data-exec-cmd="/nCALLGRAPH">
+              Call &amp; Dependency Graph
+              <span class="shortcut">CALLGRAPH</span>
+            </button>
+            <button data-exec-cmd="/nDIFF">
+              Branch / PR Diff <span class="shortcut">DIFF</span>
+            </button>
+            <hr />
+            <button data-exec-cmd="/nST05">
+              SQL Performance Trace <span class="shortcut">ST05</span>
+            </button>
+            <button data-exec-cmd="/nSAT">
+              ABAP Runtime Analysis <span class="shortcut">SAT</span>
+            </button>
+            <button data-exec-cmd="/nST22">
+              ABAP Short Dumps <span class="shortcut">ST22</span>
+            </button>
+            <button data-exec-cmd="/nSLG1">
+              Application Log <span class="shortcut">SLG1</span>
+            </button>
+          </div>
+        </div>
+        <div class="sap800-menu">
+          <button class="sap800-menu-trigger">System</button>
+          <div class="sap800-dropdown">
+            <button data-exec-cmd="/o">
+              Create Session <span class="shortcut">/o</span>
+            </button>
+            <button data-exec-cmd="/i">
+              End Session <span class="shortcut">/i</span>
+            </button>
+            <button data-exec-cmd="/nLOGON">
+              SAP Logon 800 Launchpad <span class="shortcut">LOGON</span>
+            </button>
+            <hr />
+            <button data-exec-cmd="/nSU01">
+              User Context / Roles <span class="shortcut">SU01/PFCG</span>
+            </button>
+            <button data-exec-cmd="/nSU53">
+              Authorization Check Log <span class="shortcut">SU53</span>
+            </button>
+            <button data-exec-cmd="/nSM12">
+              Lock Entries <span class="shortcut">SM12</span>
+            </button>
+            <button data-exec-cmd="/nSM30">
+              Table Maintenance <span class="shortcut">SM30</span>
+            </button>
+            <button data-exec-cmd="/nSM37">
+              Background Jobs <span class="shortcut">SM37</span>
+            </button>
+            <button data-exec-cmd="/nSP01">
+              Spool Requests <span class="shortcut">SP01</span>
+            </button>
+            <button data-exec-cmd="/nSM59">
+              RFC Destinations <span class="shortcut">SM59</span>
+            </button>
+          </div>
+        </div>
+        <div class="sap800-menu">
+          <button class="sap800-menu-trigger">Help</button>
+          <div class="sap800-dropdown">
+            <button data-menu-act="about">
+              SAP GUI 8.00 Shortcuts &amp; Info <span class="shortcut">F1</span>
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      <!-- 3. SAP GUI 8.00 Standard Function Bar (OK-Code + Classic Icons) -->
+      <header class="sap-shell sap800-stdbar">
+        <div class="row" style="gap: 4px">
+          <form id="tcode-form" class="sap800-okcode" autocomplete="off">
+            <button
+              type="submit"
+              class="tcode-exec"
+              title="Enter (Execute T-Code)"
+            >
+              &#10003;
+            </button>
+            <input
+              id="tcode-input"
+              type="text"
+              list="tcode-datalist"
+              class="sap-input mono sap800-ok-input"
+              placeholder="/nSE24"
+              aria-label="SAP Transaction Code (OK-Code)"
+            />
+            <datalist id="tcode-datalist">
+              <option value="/nSE24"></option>
+              <option value="/nSE38"></option>
+              <option value="/nSE37"></option>
+              <option value="/nSE11"></option>
+              <option value="/nSE16N"></option>
+              <option value="/nSE09"></option>
+              <option value="/nSTMS"></option>
+              <option value="/nSEGW"></option>
+              <option value="/n/IWFND/GW_CLIENT"></option>
+              <option value="/nSE91"></option>
+              <option value="/nSE18"></option>
+              <option value="/nST22"></option>
+              <option value="/nSLG1"></option>
+              <option value="/nSM59"></option>
+              <option value="/nSM12"></option>
+              <option value="/nSU53"></option>
+              <option value="/nPFCG"></option>
+              <option value="/nST05"></option>
+              <option value="/nSAT"></option>
+              <option value="/nSM30"></option>
+              <option value="/nSM37"></option>
+              <option value="/nSP01"></option>
+              <option value="/nFIORI"></option>
+              <option value="/nATC"></option>
+              <option value="/nCALLGRAPH"></option>
+              <option value="/nLOGON"></option>
+              <option value="/h"></option>
+            </datalist>
+          </form>
+          <span class="sap800-sep"></span>
+          <button
+            id="btn-back"
+            class="sap800-iconbtn sap800-green"
+            disabled
+            title="Back (F3)"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+            >
+              <path d="M12 8H4M7.5 4.5L4 8l3.5 3.5" />
+            </svg>
+          </button>
+          <button
+            id="btn-exit-home"
+            class="sap800-iconbtn sap800-amber"
+            title="Exit to SAP Easy Access (Shift+F3 / /n)"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+            >
+              <path d="M8 12V4M4.5 7.5L8 4l3.5 3.5" />
+            </svg>
+          </button>
+          <button
+            id="btn-cancel-sess"
+            class="sap800-iconbtn sap800-red"
+            title="Cancel / End Session (/i)"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+            >
+              <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" />
+            </svg>
+          </button>
+          <span class="sap800-sep"></span>
+          <button
+            id="btn-edit-mode"
+            class="sap-btn"
+            title="Display &harr; Change (Ctrl+F1)"
+          >
+            <svg
+              class="sap-svg"
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+            >
+              <path d="M10.8 2.8l2.4 2.4-7.6 7.6H3.2v-2.4z" />
+            </svg>
+            Display / Change
+          </button>
+          <button
+            id="btn-run-f8"
+            class="sap-btn"
+            title="Direct Processing / Execute (F8)"
+          >
+            <svg
+              class="sap-svg"
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="#107e3e"
+              stroke-width="1.4"
+            >
+              <circle cx="8" cy="8" r="5.6" />
+              <polygon
+                points="6.8,5.4 11,8 6.8,10.6"
+                fill="#107e3e"
+                stroke="none"
+              />
+            </svg>
+            Execute (F8)
+          </button>
+          <button
+            id="btn-run-aunit"
+            class="sap-btn"
+            title="Run ABAP Unit Tests (Ctrl+Shift+F10)"
+          >
+            <svg
+              class="sap-svg"
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+            >
+              <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" />
+              <polyline points="5 8 7.2 10.2 11 6" />
+            </svg>
+            Unit Tests
+          </button>
+          <button
+            id="btn-where-used"
+            class="sap-btn"
+            title="Where-Used List (Ctrl+Shift+F3)"
+          >
+            <svg
+              class="sap-svg"
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+            >
+              <circle cx="6.8" cy="6.8" r="4" />
+              <path d="M10 10l3.2 3.2" />
+            </svg>
+            Where-Used
+          </button>
+          <button
+            id="btn-global-find"
+            class="sap-btn"
+            title="Repository Search (Ctrl+Shift+F)"
+          >
+            Find
+          </button>
+          <button id="btn-hierarchy" class="sap-btn" title="Type Hierarchy">
+            Hierarchy
+          </button>
+          <button
+            id="btn-se16n"
+            class="sap-btn"
+            title="General Table Display (SE16N)"
+          >
+            <svg
+              class="sap-svg"
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+            >
+              <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1" />
+              <path d="M2.2 6h11.6M6.5 6v7.2" />
+            </svg>
+            SE16N
+          </button>
+          <button
+            id="btn-push-gh"
+            class="sap-btn hidden"
+            title="Review diff and sync modified files to GitHub"
+          >
+            Sync to GitHub (0)
+          </button>
+        </div>
+      </header>
+
+      <!-- 4. SAP GUI 8.00 Screen Title Bar & Quick Jump -->
+      <div class="sap800-titlebar">
+        <div class="row" style="gap: 10px">
+          <strong id="sap-screen-title" class="sap800-title-text"
+            >SAP Easy Access</strong
+          >
+          <div
+            id="breadcrumbs"
+            class="row muted"
+            style="font-size: 11.5px"
+          ></div>
+        </div>
         <div class="row">
-          <button type="button" id="btn-cancel-add-method" class="sap-btn">Cancel</button>
-          <button type="submit" class="sap-btn-primary">Add Method</button>
+          <select
+            id="quick-jump"
+            class="sap-input mono"
+            title="Quick jump to any repository object"
+          ></select>
         </div>
       </div>
-    </form>
-  </div>
-</div>
 
-<script type="module" src="js/app.js"></script>
-</body>
+      <!-- Main Workspace -->
+      <div class="workspace">
+        <!-- SE80-Style Object Navigator Sidebar -->
+        <aside class="sidebar">
+          <div class="se80-nav-head">Repository Browser (SE80)</div>
+          <select
+            id="se80-scope-select"
+            class="sap-input"
+            style="width: 100%; font-size: 12px"
+          >
+            <option value="ALL">All Repository Objects</option>
+            <option value="CLAS">Classes / Interfaces</option>
+            <option value="PROG">Programs (SE38)</option>
+            <option value="DDIC">Dictionary Objects (SE11)</option>
+          </select>
+          <div class="row" style="gap: 4px">
+            <input
+              id="sidebar-filter"
+              type="text"
+              class="sap-input"
+              style="flex: 1"
+              placeholder="Object name..."
+            />
+            <button
+              id="btn-create-obj"
+              class="sap-btn"
+              style="padding: 3px 7px"
+              title="Create new SE80 object"
+            >
+              + New
+            </button>
+          </div>
+          <div id="sidebar-tree" class="stack" style="gap: 4px"></div>
+        </aside>
+
+        <!-- Right Main Screen + Bottom Where-Used / Search Dock -->
+        <div class="main-col">
+          <main id="main-pane" class="main-pane"></main>
+          <section id="bottom-dock" class="bottom-dock hidden">
+            <div class="bottom-dock-head">
+              <span id="dock-title">Where-Used List</span>
+              <div class="row">
+                <span
+                  id="dock-count"
+                  class="muted mono"
+                  style="font-weight: 400"
+                ></span>
+                <button
+                  id="btn-close-dock"
+                  class="sap-btn"
+                  style="padding: 1px 7px"
+                >
+                  &times; Close
+                </button>
+              </div>
+            </div>
+            <div id="dock-body" class="bottom-dock-body"></div>
+          </section>
+        </div>
+      </div>
+
+      <!-- Authentic SAP GUI Bottom Status Bar -->
+      <footer id="status-bar" class="sap-status status-info">
+        <div id="status-msg">Initializing SAP Blue Crystal Viewer...</div>
+        <div id="status-meta" class="row mono" style="gap: 14px"></div>
+      </footer>
+    </div>
+
+    <!-- Connect GitHub Repository Modal -->
+    <div id="connect-modal" class="modal-backdrop hidden">
+      <div class="modal-box">
+        <div class="modal-head">
+          <span>Connect Compatible ABAP GitHub Repository</span>
+          <button id="btn-close-modal" class="sap-btn" style="padding: 1px 7px">
+            &times;
+          </button>
+        </div>
+        <form id="connect-form" class="modal-body">
+          <div class="muted">
+            Connect to any GitHub repository using abapGit / VS Code ADT
+            structure (<code>src/</code> with <code>*.clas.abap</code>,
+            <code>*.intf.abap</code>, <code>*.prog.abap</code>,
+            <code>*.doma.xml</code>, <code>*.dtel.xml</code>,
+            <code>*.tabl.xml</code>, <code>*.ttyp.xml</code>,
+            <code>*.asdbtab</code>, <code>*.asstruc</code>).
+          </div>
+          <label class="stack" style="gap: 3px">
+            <strong>Repository (owner/repo)</strong>
+            <input
+              id="inp-repo"
+              type="text"
+              class="sap-input mono"
+              required
+              placeholder="plagur2/abap-ado-transport-sync"
+            />
+          </label>
+          <label class="stack" style="gap: 3px">
+            <strong>Branch / Tag</strong>
+            <input
+              id="inp-branch"
+              type="text"
+              class="sap-input mono"
+              required
+              placeholder="main"
+            />
+          </label>
+          <label class="stack" style="gap: 3px">
+            <strong
+              >GitHub Token (optional — only needed for private repos or higher
+              rate limits; kept in sessionStorage only)</strong
+            >
+            <input
+              id="inp-token"
+              type="password"
+              class="sap-input mono"
+              placeholder="ghp_... (leave blank for public repos)"
+            />
+          </label>
+          <div id="recent-repos-wrap" class="stack" style="gap: 4px"></div>
+          <div
+            class="row-between"
+            style="padding-top: 6px; border-top: 1px solid var(--border)"
+          >
+            <div class="row">
+              <button
+                type="button"
+                id="btn-load-template"
+                class="sap-btn"
+                title="Bootstrap a fresh ABAP starter project in-browser (syncable to GitHub)"
+              >
+                &#10024; Load Starter Template
+              </button>
+              <a
+                href="https://github.com/plagur2/abap-viewer-starter-template"
+                target="_blank"
+                rel="noopener"
+                class="link-btn"
+                style="font-size: 11px"
+                >GitHub Template Repo</a
+              >
+            </div>
+            <div class="row">
+              <button type="button" id="btn-cancel-modal" class="sap-btn">
+                Cancel
+              </button>
+              <button type="submit" class="sap-btn-primary">
+                Connect &amp; Load Live
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Global Repo Search Modal (CODE_SCANNER) -->
+    <div id="search-modal" class="modal-backdrop hidden">
+      <div class="modal-box" style="max-width: 660px">
+        <div class="modal-head">
+          <span>Repository Code Scanner (Ctrl+Shift+F)</span>
+          <button
+            id="btn-close-search"
+            class="sap-btn"
+            style="padding: 1px 7px"
+          >
+            &times;
+          </button>
+        </div>
+        <div class="modal-body">
+          <form id="global-search-form" class="row">
+            <input
+              id="inp-global-search"
+              type="text"
+              class="sap-input mono"
+              style="flex: 1"
+              placeholder="Search ABAP code, methods, DDIC fields, regex..."
+            />
+            <label class="row" style="font-size: 11px"
+              ><input id="chk-search-case" type="checkbox" /> Match case</label
+            >
+            <button type="submit" class="sap-btn-primary">Scan</button>
+          </form>
+          <div
+            id="global-search-results"
+            style="max-height: 55vh; overflow: auto"
+          ></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Sync Changes to GitHub Modal -->
+    <div id="sync-modal" class="modal-backdrop hidden">
+      <div class="modal-box" style="max-width: 720px">
+        <div class="modal-head">
+          <span>Sync Local ABAP Changes to GitHub</span>
+          <button id="btn-close-sync" class="sap-btn" style="padding: 1px 7px">
+            &times;
+          </button>
+        </div>
+        <form id="sync-form" class="modal-body">
+          <div
+            id="sync-files-summary"
+            class="stack"
+            style="max-height: 36vh; overflow: auto"
+          ></div>
+          <label class="stack" style="gap: 3px">
+            <strong>Commit Message</strong>
+            <input
+              id="inp-sync-msg"
+              type="text"
+              class="sap-input mono"
+              required
+              value="feat: update ABAP code from SAP Blue Crystal Workbench"
+            />
+          </label>
+          <div class="grid-2">
+            <label class="stack" style="gap: 3px">
+              <strong
+                >Target Branch (leave blank to commit to current branch)</strong
+              >
+              <input
+                id="inp-sync-branch"
+                type="text"
+                class="sap-input mono"
+                placeholder="e.g. feat/my-abap-edit"
+              />
+            </label>
+            <label class="row" style="align-self: end; padding-bottom: 6px">
+              <input id="chk-sync-pr" type="checkbox" checked />
+              <strong>Open Pull Request (when creating a new branch)</strong>
+            </label>
+          </div>
+          <div
+            class="row-between"
+            style="padding-top: 6px; border-top: 1px solid var(--border)"
+          >
+            <button
+              type="button"
+              id="btn-discard-all"
+              class="sap-btn"
+              style="color: var(--error)"
+            >
+              Discard All Local Drafts
+            </button>
+            <div class="row">
+              <button type="button" id="btn-cancel-sync" class="sap-btn">
+                Cancel
+              </button>
+              <button type="submit" class="sap-btn-primary">
+                &#8679; Push to GitHub
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Create New SE80 Object Modal -->
+    <div id="create-obj-modal" class="modal-backdrop hidden">
+      <div class="modal-box">
+        <div class="modal-head">
+          <span>Create New SE80 Repository Object</span>
+          <button
+            id="btn-close-create-obj"
+            class="sap-btn"
+            style="padding: 1px 7px"
+          >
+            &times;
+          </button>
+        </div>
+        <form id="create-obj-form" class="modal-body">
+          <label class="stack" style="gap: 3px">
+            <strong>Object Type</strong>
+            <select id="inp-new-kind" class="sap-input mono">
+              <option value="CLAS">SE24 — Global Class (CLAS)</option>
+              <option value="INTF">SE24 — Interface (INTF)</option>
+              <option value="CX">SE24 — Exception Class (ZCX_*)</option>
+              <option value="TEST">
+                SE24 — ABAP Unit Test Class (FOR TESTING)
+              </option>
+              <option value="PROG">
+                SE38 — Executable Program / Report (PROG)
+              </option>
+              <option value="FUNC">
+                SE37 — Function Module &amp; Group (FUNC)
+              </option>
+              <option value="TABL">
+                SE11 — Transparent Table (TABL → Auto HANA)
+              </option>
+              <option value="STRU">SE11 — Structure (STRU)</option>
+              <option value="TTYP">SE11 — Table Type (TTYP)</option>
+              <option value="DOMA">SE11 — Domain (DOMA)</option>
+              <option value="DTEL">SE11 — Data Element (DTEL)</option>
+              <option value="DDLS">SE11 — CDS View (DDLS)</option>
+              <option value="MSAG">SE91 — Message Class (MSAG)</option>
+            </select>
+          </label>
+          <div class="grid-2">
+            <label class="stack" style="gap: 3px">
+              <strong>Object Name</strong>
+              <input
+                id="inp-new-name"
+                type="text"
+                class="sap-input mono"
+                required
+                placeholder="ZCL_MY_NEW_CLASS"
+              />
+            </label>
+            <label class="stack" style="gap: 3px">
+              <strong>Package / Folder</strong>
+              <input
+                id="inp-new-pkg"
+                type="text"
+                class="sap-input mono"
+                value="core"
+              />
+            </label>
+          </div>
+          <label class="stack" style="gap: 3px">
+            <strong>Description</strong>
+            <input
+              id="inp-new-desc"
+              type="text"
+              class="sap-input"
+              placeholder="Short description"
+            />
+          </label>
+          <label class="stack" style="gap: 3px">
+            <strong
+              >Fields / Row Type / Base Table (optional — for TABL/STRU:
+              <code>ID:CHAR10:KEY,NAME:CHAR40,AMT:INT4</code>)</strong
+            >
+            <input
+              id="inp-new-fields"
+              type="text"
+              class="sap-input mono"
+              placeholder="ID:CHAR10:KEY,NAME:CHAR40,AMOUNT:INT4"
+            />
+          </label>
+          <div
+            class="row-between"
+            style="padding-top: 6px; border-top: 1px solid var(--border)"
+          >
+            <span class="muted"
+              >Creates abapGit/ADT files ready for F8 &amp; GitHub Sync</span
+            >
+            <div class="row">
+              <button type="button" id="btn-cancel-create-obj" class="sap-btn">
+                Cancel
+              </button>
+              <button type="submit" class="sap-btn-primary">
+                Create Object
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Add Method to Class Modal -->
+    <div id="add-method-modal" class="modal-backdrop hidden">
+      <div class="modal-box">
+        <div class="modal-head">
+          <span>Add Method to Class</span>
+          <button
+            id="btn-close-add-method"
+            class="sap-btn"
+            style="padding: 1px 7px"
+          >
+            &times;
+          </button>
+        </div>
+        <form id="add-method-form" class="modal-body">
+          <div class="grid-2">
+            <label class="stack" style="gap: 3px">
+              <strong>Method Name</strong>
+              <input
+                id="inp-meth-name"
+                type="text"
+                class="sap-input mono"
+                required
+                placeholder="calculate_total"
+              />
+            </label>
+            <label class="stack" style="gap: 3px">
+              <strong>Level &amp; Visibility</strong>
+              <div class="row">
+                <select id="inp-meth-level" class="sap-input">
+                  <option value="Instance">Instance</option>
+                  <option value="Static">Static</option>
+                </select>
+                <select id="inp-meth-vis" class="sap-input">
+                  <option value="PUBLIC">PUBLIC</option>
+                  <option value="PROTECTED">PROTECTED</option>
+                  <option value="PRIVATE">PRIVATE</option>
+                </select>
+              </div>
+            </label>
+          </div>
+          <label class="stack" style="gap: 3px">
+            <strong>Parameters (comma-separated ABAP signature clauses)</strong>
+            <input
+              id="inp-meth-params"
+              type="text"
+              class="sap-input mono"
+              value="IMPORTING iv_input TYPE string, RETURNING VALUE(rv_result) TYPE string"
+            />
+          </label>
+          <label class="stack" style="gap: 3px">
+            <strong>Raising Exception (optional)</strong>
+            <input
+              id="inp-meth-raising"
+              type="text"
+              class="sap-input mono"
+              placeholder="zcx_ado_cts_error"
+            />
+          </label>
+          <div
+            class="row-between"
+            style="padding-top: 6px; border-top: 1px solid var(--border)"
+          >
+            <span class="muted"
+              >Inserts declaration + METHOD/ENDMETHOD stub</span
+            >
+            <div class="row">
+              <button type="button" id="btn-cancel-add-method" class="sap-btn">
+                Cancel
+              </button>
+              <button type="submit" class="sap-btn-primary">Add Method</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script type="module" src="js/app.js"></script>
+  </body>
 </html>

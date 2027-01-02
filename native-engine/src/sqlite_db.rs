@@ -1,4 +1,4 @@
-use rusqlite::{Connection, types::Value};
+use rusqlite::{types::Value, Connection};
 use serde_json::{json, Map, Value as JsonValue};
 
 pub struct SqliteHanaDb {
@@ -24,11 +24,19 @@ impl SqliteHanaDb {
         let mut count = 0usize;
         for (raw_name, def) in tables {
             let tname = sanitize_ident(raw_name);
-            let rows = def.get("rows").and_then(|r| r.as_array()).cloned().unwrap_or_default();
+            let rows = def
+                .get("rows")
+                .and_then(|r| r.as_array())
+                .cloned()
+                .unwrap_or_default();
             let mut cols: Vec<String> = def
                 .get("columns")
                 .and_then(|c| c.as_array())
-                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(sanitize_ident)).collect())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(sanitize_ident))
+                        .collect()
+                })
                 .unwrap_or_default();
             if cols.is_empty() {
                 if let Some(first) = rows.first().and_then(|r| r.as_object()) {
@@ -39,13 +47,25 @@ impl SqliteHanaDb {
                 continue;
             }
             let drop_sql = format!("DROP TABLE IF EXISTS \"{tname}\"");
-            self.conn.execute(&drop_sql, []).map_err(|e| e.to_string())?;
-            let col_defs = cols.iter().map(|c| format!("\"{c}\" TEXT")).collect::<Vec<_>>().join(", ");
+            self.conn
+                .execute(&drop_sql, [])
+                .map_err(|e| e.to_string())?;
+            let col_defs = cols
+                .iter()
+                .map(|c| format!("\"{c}\" TEXT"))
+                .collect::<Vec<_>>()
+                .join(", ");
             let create_sql = format!("CREATE TABLE \"{tname}\" ({col_defs})");
-            self.conn.execute(&create_sql, []).map_err(|e| e.to_string())?;
+            self.conn
+                .execute(&create_sql, [])
+                .map_err(|e| e.to_string())?;
 
             let placeholders = (0..cols.len()).map(|_| "?").collect::<Vec<_>>().join(", ");
-            let col_list = cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+            let col_list = cols
+                .iter()
+                .map(|c| format!("\"{c}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
             let ins_sql = format!("INSERT INTO \"{tname}\" ({col_list}) VALUES ({placeholders})");
             for r in &rows {
                 if let Some(obj) = r.as_object() {
@@ -58,8 +78,11 @@ impl SqliteHanaDb {
                                 .unwrap_or_default()
                         })
                         .collect();
-                    let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-                    self.conn.execute(&ins_sql, refs.as_slice()).map_err(|e| e.to_string())?;
+                    let refs: Vec<&dyn rusqlite::ToSql> =
+                        params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+                    self.conn
+                        .execute(&ins_sql, refs.as_slice())
+                        .map_err(|e| e.to_string())?;
                 }
             }
             count += 1;
@@ -74,13 +97,24 @@ impl SqliteHanaDb {
         }
         let up = sql.to_uppercase();
         if up == "SHOW TABLES" {
-            return self.execute_sql("SELECT name AS TABLE_NAME FROM sqlite_master WHERE type='table' ORDER BY name");
+            return self.execute_sql(
+                "SELECT name AS TABLE_NAME FROM sqlite_master WHERE type='table' ORDER BY name",
+            );
         }
         if up.starts_with("SELECT") || up.starts_with("PRAGMA") || up.starts_with("WITH") {
-            let mut stmt = self.conn.prepare(sql).map_err(|e| format!("SQLite error: {e}"))?;
-            let cols: Vec<String> = stmt.column_names().iter().map(|c| c.to_uppercase()).collect();
+            let mut stmt = self
+                .conn
+                .prepare(sql)
+                .map_err(|e| format!("SQLite error: {e}"))?;
+            let cols: Vec<String> = stmt
+                .column_names()
+                .iter()
+                .map(|c| c.to_uppercase())
+                .collect();
             let mut rows_out: Vec<JsonValue> = Vec::new();
-            let mut q = stmt.query([]).map_err(|e| format!("SQLite query error: {e}"))?;
+            let mut q = stmt
+                .query([])
+                .map_err(|e| format!("SQLite query error: {e}"))?;
             while let Some(row) = q.next().map_err(|e| e.to_string())? {
                 let mut obj = Map::new();
                 for (i, col) in cols.iter().enumerate() {
@@ -88,8 +122,12 @@ impl SqliteHanaDb {
                         rusqlite::types::ValueRef::Null => JsonValue::String(String::new()),
                         rusqlite::types::ValueRef::Integer(n) => json!(n),
                         rusqlite::types::ValueRef::Real(f) => json!(f),
-                        rusqlite::types::ValueRef::Text(b) => JsonValue::String(String::from_utf8_lossy(b).into_owned()),
-                        rusqlite::types::ValueRef::Blob(b) => JsonValue::String(format!("<{} bytes>", b.len())),
+                        rusqlite::types::ValueRef::Text(b) => {
+                            JsonValue::String(String::from_utf8_lossy(b).into_owned())
+                        }
+                        rusqlite::types::ValueRef::Blob(b) => {
+                            JsonValue::String(format!("<{} bytes>", b.len()))
+                        }
                     };
                     obj.insert(col.clone(), val);
                 }
@@ -102,7 +140,10 @@ impl SqliteHanaDb {
                 "message": format!("{n} row(s) returned from native SQLite 3.")
             }));
         }
-        let changed = self.conn.execute(sql, []).map_err(|e| format!("SQLite exec error: {e}"))?;
+        let changed = self
+            .conn
+            .execute(sql, [])
+            .map_err(|e| format!("SQLite exec error: {e}"))?;
         Ok(json!({
             "columns": ["AFFECTED_ROWS"],
             "rows": [{ "AFFECTED_ROWS": changed }],
@@ -129,7 +170,13 @@ fn json_to_cell(v: &JsonValue) -> String {
         JsonValue::Null => String::new(),
         JsonValue::String(s) => s.clone(),
         JsonValue::Number(n) => n.to_string(),
-        JsonValue::Bool(b) => if *b { "X".into() } else { String::new() },
+        JsonValue::Bool(b) => {
+            if *b {
+                "X".into()
+            } else {
+                String::new()
+            }
+        }
         other => other.to_string(),
     }
 }

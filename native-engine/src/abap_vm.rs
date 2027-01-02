@@ -4,11 +4,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 /// Native Rust ABAP Statement VM backed directly by SQLite 3 (zero JavaScript).
-pub fn execute_abap_source(
-    source: &str,
-    inputs: &Map<String, Value>,
-    db: &SqliteHanaDb,
-) -> Value {
+pub fn execute_abap_source(source: &str, inputs: &Map<String, Value>, db: &SqliteHanaDb) -> Value {
     let t0 = Instant::now();
     let mut locals: HashMap<String, Value> = HashMap::new();
     for (k, v) in inputs {
@@ -51,7 +47,12 @@ pub fn execute_abap_source(
             continue;
         }
         if up.starts_with("SKIP") {
-            let n = up.trim_start_matches("SKIP").trim().parse::<usize>().unwrap_or(1).min(20);
+            let n = up
+                .trim_start_matches("SKIP")
+                .trim()
+                .parse::<usize>()
+                .unwrap_or(1)
+                .min(20);
             for _ in 0..n {
                 write_output.push(String::new());
             }
@@ -68,7 +69,9 @@ pub fn execute_abap_source(
                 }
                 let cleaned = raw_item.trim().trim_start_matches('/').trim();
                 if !cleaned.is_empty() {
-                    line_buf.push(val_to_string(&eval_expr(cleaned, &locals, sy_subrc, sy_dbcnt)));
+                    line_buf.push(val_to_string(&eval_expr(
+                        cleaned, &locals, sy_subrc, sy_dbcnt,
+                    )));
                 }
             }
             if !line_buf.is_empty() {
@@ -86,7 +89,11 @@ pub fn execute_abap_source(
                 let res = db.execute_sql(&sql_part);
                 match res {
                     Ok(v) => {
-                        let rows = v.get("rows").and_then(|r| r.as_array()).cloned().unwrap_or_default();
+                        let rows = v
+                            .get("rows")
+                            .and_then(|r| r.as_array())
+                            .cloned()
+                            .unwrap_or_default();
                         sy_dbcnt = rows.len() as i64;
                         sy_subrc = if rows.is_empty() { 4 } else { 0 };
                         sql_trace.push(json!({
@@ -200,10 +207,19 @@ fn extract_target_var(raw: &str) -> String {
         .trim_start_matches("table ")
         .trim_start_matches('@')
         .trim();
-    if let Some(s) = cleaned.strip_prefix("DATA(").or_else(|| cleaned.strip_prefix("data(")).or_else(|| cleaned.strip_prefix("FINAL(")).or_else(|| cleaned.strip_prefix("final(")) {
+    if let Some(s) = cleaned
+        .strip_prefix("DATA(")
+        .or_else(|| cleaned.strip_prefix("data("))
+        .or_else(|| cleaned.strip_prefix("FINAL("))
+        .or_else(|| cleaned.strip_prefix("final("))
+    {
         return s.trim_end_matches(')').trim().to_uppercase();
     }
-    cleaned.split_whitespace().next().unwrap_or("LV_RES").to_uppercase()
+    cleaned
+        .split_whitespace()
+        .next()
+        .unwrap_or("LV_RES")
+        .to_uppercase()
 }
 
 fn eval_expr(raw: &str, locals: &HashMap<String, Value>, sy_subrc: i64, sy_dbcnt: i64) -> Value {
@@ -245,7 +261,10 @@ fn eval_expr(raw: &str, locals: &HashMap<String, Value>, sy_subrc: i64, sy_dbcnt
         }
         return json!(0);
     }
-    locals.get(&up).cloned().unwrap_or(Value::String(String::new()))
+    locals
+        .get(&up)
+        .cloned()
+        .unwrap_or(Value::String(String::new()))
 }
 
 fn val_to_string(v: &Value) -> String {

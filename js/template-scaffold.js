@@ -4,12 +4,15 @@
  * ABAP repository or load an offline starter sandbox directly inside the viewer.
  */
 
-export function buildStarterTemplateFileMap(prefix = 'zsample') {
-  const p = String(prefix || 'zsample').toLowerCase().replace(/[^a-z0-9_]/g, '') || 'zsample';
+export function buildStarterTemplateFileMap(prefix = "zsample") {
+  const p =
+    String(prefix || "zsample")
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, "") || "zsample";
   const P = p.toUpperCase();
 
   return {
-    '.abapgit.xml': `<?xml version="1.0" encoding="utf-8"?>
+    ".abapgit.xml": `<?xml version="1.0" encoding="utf-8"?>
 <asx:abap xmlns:asx="http://www.sap.com/abapxml" version="1.0">
   <asx:values>
     <DATA>
@@ -19,12 +22,17 @@ export function buildStarterTemplateFileMap(prefix = 'zsample') {
     </DATA>
   </asx:values>
 </asx:abap>\n`,
-    'abaplint.json': JSON.stringify({
-      global: { files: '/src/**/*.*' },
-      syntax: { version: 'v750', errorNamespace: '^Z' },
-      rules: { parser_error: true, check_syntax: true },
-    }, null, 2) + '\n',
-    'README.md': `# ${P} — ABAP Starter Project\n\nGeneric abapGit / ADT starter repository pre-configured for **SAP Blue Crystal ABAP Viewer** (\`SE80\` / \`SE24\` / \`SE38\` / \`SE37\` / \`SE11\` / \`SE16N\`) and in-browser \`F8\` execution with local HANA seed data (\`sandbox/hana-seed.json\`).\n`,
+    "abaplint.json":
+      JSON.stringify(
+        {
+          global: { files: "/src/**/*.*" },
+          syntax: { version: "v750", errorNamespace: "^Z" },
+          rules: { parser_error: true, check_syntax: true },
+        },
+        null,
+        2,
+      ) + "\n",
+    "README.md": `# ${P} — ABAP Starter Project\n\nGeneric abapGit / ADT starter repository pre-configured for **SAP Blue Crystal ABAP Viewer** (\`SE80\` / \`SE24\` / \`SE38\` / \`SE37\` / \`SE11\` / \`SE16N\`) and in-browser \`F8\` execution with local HANA seed data (\`sandbox/hana-seed.json\`).\n`,
 
     [`src/ddic/domains/zd_${p}_status.doma.xml`]: `<?xml version="1.0" encoding="utf-8"?>
 <abapGit version="v1.0.0" serializer="LCL_OBJECT_DOMA">
@@ -225,37 +233,62 @@ CLASS zcl_${p}_unit_tests IMPLEMENTATION.
   ENDMETHOD.
 ENDCLASS.\n`,
 
-    'sandbox/hana-seed.json': JSON.stringify({
-      schemaVersion: '1.0',
-      system: { sysid: 'DEV', mandt: '100', uname: 'DEVELOPER', langu: 'E' },
-      tables: {
-        [`${P}_ORDERS`]: {
-          keys: ['ORDER_ID'],
-          description: 'Sample Orders Table',
-          rows: [
-            { ORDER_ID: 'ORD-0001', CUSTOMER: 'ACME Corp', AMOUNT: 150, STATUS: 'OPEN' },
-            { ORDER_ID: 'ORD-0002', CUSTOMER: 'Globex Ltd', AMOUNT: 200, STATUS: 'OPEN' },
-            { ORDER_ID: 'ORD-0003', CUSTOMER: 'Initech', AMOUNT: 500, STATUS: 'APPROVED' },
+    "sandbox/hana-seed.json":
+      JSON.stringify(
+        {
+          schemaVersion: "1.0",
+          system: {
+            sysid: "DEV",
+            mandt: "100",
+            uname: "DEVELOPER",
+            langu: "E",
+          },
+          tables: {
+            [`${P}_ORDERS`]: {
+              keys: ["ORDER_ID"],
+              description: "Sample Orders Table",
+              rows: [
+                {
+                  ORDER_ID: "ORD-0001",
+                  CUSTOMER: "ACME Corp",
+                  AMOUNT: 150,
+                  STATUS: "OPEN",
+                },
+                {
+                  ORDER_ID: "ORD-0002",
+                  CUSTOMER: "Globex Ltd",
+                  AMOUNT: 200,
+                  STATUS: "OPEN",
+                },
+                {
+                  ORDER_ID: "ORD-0003",
+                  CUSTOMER: "Initech",
+                  AMOUNT: 500,
+                  STATUS: "APPROVED",
+                },
+              ],
+            },
+          },
+          mockFunctionModules: {},
+          scenarios: [
+            {
+              id: "sample-summary",
+              title: "Get OPEN Orders Summary",
+              className: `ZCL_${P}_SERVICE`,
+              methodName: `ZIF_${P}_SERVICE~GET_SUMMARY`,
+              inputs: { IV_STATUS: "OPEN" },
+            },
+            {
+              id: "sample-approve",
+              title: "Approve Order ORD-0001 (updates HANA DB)",
+              className: `ZCL_${P}_SERVICE`,
+              methodName: `ZIF_${P}_SERVICE~APPROVE_ORDER`,
+              inputs: { IV_ORDER_ID: "ORD-0001" },
+            },
           ],
         },
-      },
-      mockFunctionModules: {},
-      scenarios: [
-        {
-          id: 'sample-summary',
-          title: 'Get OPEN Orders Summary',
-          className: `ZCL_${P}_SERVICE`,
-          methodName: `ZIF_${P}_SERVICE~GET_SUMMARY`,
-          inputs: { IV_STATUS: 'OPEN' },
-        },
-        {
-          id: 'sample-approve',
-          title: 'Approve Order ORD-0001 (updates HANA DB)',
-          className: `ZCL_${P}_SERVICE`,
-          methodName: `ZIF_${P}_SERVICE~APPROVE_ORDER`,
-          inputs: { IV_ORDER_ID: 'ORD-0001' },
-        },
-      ],
-    }, null, 2) + '\n',
+        null,
+        2,
+      ) + "\n",
   };
 }
